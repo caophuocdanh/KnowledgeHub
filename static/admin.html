@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Quản trị — KnowledgeHub</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+  <link rel="stylesheet" href="/static/vendor/quill/quill.snow.css">
+</head>
+<body>
+  <div class="mobile-topbar">
+    <a href="/" class="brand">
+      <span class="brand-mark">K</span>
+      <span>KnowledgeHub Admin</span>
+    </a>
+    <button class="btn btn-sm" id="adminMobileMenuBtn">Menu</button>
+  </div>
+
+  <div class="admin-layout">
+    <aside class="admin-sidebar" id="adminSidebar">
+      <a href="/" class="brand">
+        <span class="brand-mark">K</span>
+        <span>KnowledgeHub</span>
+      </a>
+
+      <nav class="admin-menu">
+        <button type="button" class="admin-nav-item active" data-tab="posts">
+          <span>Bài viết</span>
+          <span class="admin-nav-badge" id="navPostsCount">0</span>
+        </button>
+        <button type="button" class="admin-nav-item" data-tab="categories">
+          <span>Danh mục</span>
+          <span class="admin-nav-badge" id="navCatsCount">0</span>
+        </button>
+        <button type="button" class="admin-nav-item" data-tab="settings">
+          <span>Cài đặt</span>
+        </button>
+      </nav>
+
+      <div class="admin-sidebar-footer">
+        <div class="admin-user-chip" id="adminUserLabel">Đang tải...</div>
+        <div style="display:flex;gap:8px;">
+          <a href="/" class="btn btn-sm" style="flex:1;">Trang chủ</a>
+          <button type="button" id="adminThemeToggle" class="btn btn-sm" title="Đổi giao diện Sáng/Tối">Tối</button>
+        </div>
+        <button type="button" id="logoutBtn" class="btn btn-sm btn-danger" style="width:100%;">Đăng xuất</button>
+      </div>
+    </aside>
+
+    <main class="admin-main">
+      <div class="admin-topbar">
+        <h1 id="adminPageTitle">Quản lý bài viết</h1>
+        <button type="button" id="newPostBtn" class="btn btn-primary">+ Viết bài mới</button>
+      </div>
+
+      <div id="adminAlert" class="alert"></div>
+
+      <!-- Tab 1: Posts -->
+      <section id="tab-posts">
+        <div id="postListView">
+          <div class="stats-grid">
+            <div class="stat-card">
+              <div class="stat-label">Tổng bài viết</div>
+              <div class="stat-value" id="statTotalPosts">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Đã xuất bản</div>
+              <div class="stat-value" id="statPubPosts">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Bản nháp</div>
+              <div class="stat-value" id="statDraftPosts">0</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Danh mục</div>
+              <div class="stat-value" id="statTotalCats">0</div>
+            </div>
+          </div>
+
+          <div class="admin-card">
+            <div class="admin-toolbar">
+              <div class="admin-filters">
+                <input type="search" id="postSearch" class="form-control" placeholder="Tìm bài viết...">
+                <select id="postCatFilter" class="form-control" style="max-width:210px;">
+                  <option value="0">Tất cả danh mục</option>
+                </select>
+              </div>
+            </div>
+
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Tiêu đề</th>
+                  <th>Danh mục</th>
+                  <th>Trạng thái</th>
+                  <th>Cập nhật</th>
+                  <th style="width:155px;">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="postsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div id="postEditorView" class="admin-card" style="display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+            <h2 id="editorTitle" style="margin:0;font-size:19px;">Viết bài mới</h2>
+            <button type="button" id="cancelEditBtn" class="btn btn-sm">← Quay lại danh sách</button>
+          </div>
+
+          <form id="postForm">
+            <input type="hidden" id="editPostId">
+            <div class="editor-grid-2">
+              <div class="form-group">
+                <label for="postTitle">Tiêu đề *</label>
+                <input type="text" id="postTitle" class="form-control" required>
+              </div>
+              <div class="form-group">
+                <label for="postCategory">Danh mục *</label>
+                <select id="postCategory" class="form-control" required></select>
+              </div>
+            </div>
+
+            <div class="editor-grid-equal">
+              <div class="form-group">
+                <label for="postSlug">Slug URL (tự động nếu để trống)</label>
+                <input type="text" id="postSlug" class="form-control" placeholder="huong-dan-su-dung">
+              </div>
+              <div class="form-group">
+                <label for="postTags">Tags (cách nhau bởi dấu phẩy)</label>
+                <input type="text" id="postTags" class="form-control" placeholder="vpn, noi-bo, huong-dan">
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label for="postDesc">Mô tả ngắn (hiển thị ở danh sách bài viết)</label>
+              <input type="text" id="postDesc" class="form-control" placeholder="Tóm tắt ngắn gọn nội dung bài viết...">
+            </div>
+
+            <div class="form-group">
+              <label>Nội dung bài viết (hỗ trợ dán/kéo-thả ảnh)</label>
+              <div id="quillEditor" class="editor-container"></div>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;padding-top:12px;border-top:1px solid var(--border);flex-wrap:wrap;gap:10px;">
+              <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-weight:600;">
+                <input type="checkbox" id="postPublished" checked>
+                <span>Xuất bản ngay (bỏ chọn để lưu Nháp)</span>
+              </label>
+              <div style="display:flex;gap:8px;">
+                <button type="button" id="cancelEditBtn2" class="btn">Hủy</button>
+                <button type="submit" class="btn btn-primary">Lưu bài viết</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- Tab 2: Categories -->
+      <section id="tab-categories" style="display:none;">
+        <div class="cat-grid">
+          <div class="admin-card">
+            <h3 id="catFormTitle" style="margin:0 0 12px 0;font-size:16px;">Thêm danh mục</h3>
+            <form id="catForm">
+              <input type="hidden" id="editCatId">
+              <div class="form-group">
+                <label for="catName">Tên danh mục *</label>
+                <input type="text" id="catName" class="form-control" required>
+              </div>
+              <div class="form-group">
+                <label for="catSlug">Slug URL (tự động nếu trống)</label>
+                <input type="text" id="catSlug" class="form-control">
+              </div>
+              <div class="form-group">
+                <label for="catDesc">Mô tả</label>
+                <input type="text" id="catDesc" class="form-control">
+              </div>
+              <div class="form-group">
+                <label for="catOrder">Thứ tự hiển thị</label>
+                <input type="number" id="catOrder" class="form-control" value="0">
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button type="submit" class="btn btn-primary">Lưu danh mục</button>
+                <button type="button" id="catResetBtn" class="btn" style="display:none;">Hủy sửa</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="admin-card">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Tên danh mục</th>
+                  <th>Slug</th>
+                  <th>Số bài</th>
+                  <th>Thứ tự</th>
+                  <th style="width:130px;">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody id="catsTbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Settings -->
+      <section id="tab-settings" style="display:none;">
+        <div class="admin-card" style="max-width:460px;">
+          <h3 style="margin:0 0 12px 0;font-size:16px;">Cấu hình phân trang</h3>
+          <form id="settingsForm">
+            <div class="form-group">
+              <label for="postsPerPage">Số bài viết hiển thị mỗi trang (10 – 20)</label>
+              <input type="number" id="postsPerPage" class="form-control" min="10" max="20" value="15" required>
+            </div>
+            <button type="submit" class="btn btn-primary">Lưu cài đặt</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="/static/vendor/quill/quill.js"></script>
+  <script src="/static/js/admin.js"></script>
+</body>
+</html>

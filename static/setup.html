@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Khởi tạo hệ thống — KnowledgeHub</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body class="center-page">
+  <div class="auth-card">
+    <h1>Khởi tạo KnowledgeHub</h1>
+    <p>Chưa có tài khoản quản trị. Hãy tạo tài khoản Admin đầu tiên để bắt đầu sử dụng.</p>
+    <div class="alert alert-error" id="errBox"></div>
+    <form id="setupForm">
+      <div class="form-group">
+        <label for="username">Tên đăng nhập Admin</label>
+        <input type="text" id="username" class="form-control" value="admin" required minlength="3">
+      </div>
+      <div class="form-group">
+        <label for="password">Mật khẩu (tối thiểu 6 ký tự)</label>
+        <input type="password" id="password" class="form-control" required minlength="6">
+      </div>
+      <div class="form-group">
+        <label for="confirm_password">Xác nhận mật khẩu</label>
+        <input type="password" id="confirm_password" class="form-control" required minlength="6">
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Tạo Admin &amp; Đăng nhập</button>
+    </form>
+  </div>
+
+  <script>
+    const form = document.getElementById("setupForm");
+    const errBox = document.getElementById("errBox");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errBox.classList.remove("show");
+      const res = await fetch("/api/setup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("username").value,
+          password: document.getElementById("password").value,
+          confirm_password: document.getElementById("confirm_password").value
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errBox.textContent = data.message || "Có lỗi xảy ra.";
+        errBox.classList.add("show");
+        return;
+      }
+      window.location.href = "/admin";
+    });
+  </script>
+</body>
+</html>

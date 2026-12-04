@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Đăng nhập Admin — KnowledgeHub</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body class="center-page">
+  <div class="auth-card">
+    <h1>Đăng nhập Quản trị</h1>
+    <p>Nhập tài khoản Admin để quản lý bài viết và danh mục.</p>
+    <div class="alert alert-error" id="errBox"></div>
+    <form id="loginForm">
+      <div class="form-group">
+        <label for="username">Tên đăng nhập</label>
+        <input type="text" id="username" class="form-control" required autofocus>
+      </div>
+      <div class="form-group">
+        <label for="password">Mật khẩu</label>
+        <input type="password" id="password" class="form-control" required>
+      </div>
+      <button type="submit" class="btn btn-primary" style="width:100%;">Đăng nhập</button>
+    </form>
+    <div style="margin-top:14px;text-align:center;font-size:13px;">
+      <a href="/">← Quay lại trang tài liệu</a>
+    </div>
+  </div>
+
+  <script>
+    const form = document.getElementById("loginForm");
+    const errBox = document.getElementById("errBox");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      errBox.classList.remove("show");
+      const res = await fetch("/api/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: document.getElementById("username").value,
+          password: document.getElementById("password").value
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errBox.textContent = data.message || "Đăng nhập thất bại.";
+        errBox.classList.add("show");
+        return;
+      }
+      window.location.href = "/admin";
+    });
+  </script>
+</body>
+</html>

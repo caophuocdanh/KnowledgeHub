@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>KnowledgeHub — Tài liệu nội bộ</title>
+  <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+  <div class="mobile-topbar">
+    <a href="/" class="brand" data-link="/">
+      <span class="brand-mark">K</span>
+      <span>KnowledgeHub</span>
+    </a>
+    <button class="btn btn-sm" id="mobileMenuBtn">Danh mục</button>
+  </div>
+
+  <div class="layout">
+    <aside class="sidebar" id="sidebar">
+      <a href="/" class="brand" data-link="/">
+        <span class="brand-mark">K</span>
+        <span>KnowledgeHub</span>
+      </a>
+
+      <div class="search-box">
+        <input type="search" id="searchInput" placeholder="Tìm kiếm tài liệu..." autocomplete="off">
+      </div>
+
+      <div>
+        <div class="sidebar-section-title">Danh mục</div>
+        <ul class="cat-list" id="categoryList">
+          <li class="cat-item active" data-cat="">
+            <span>Tất cả bài viết</span>
+          </li>
+        </ul>
+      </div>
+
+      <div id="tagSection" style="display:none;">
+        <div class="sidebar-section-title">Tags</div>
+        <div class="tag-cloud" id="tagCloud"></div>
+      </div>
+
+      <div class="sidebar-footer" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <a href="/admin">Quản trị (Admin)</a>
+        <button id="themeToggle" class="btn btn-sm" title="Đổi giao diện Sáng/Tối">Tối</button>
+      </div>
+    </aside>
+
+    <main class="main" id="mainPane">
+      <div class="empty-state">Đang tải...</div>
+    </main>
+  </div>
+
+  <div class="lightbox" id="lightbox">
+    <img src="" alt="Preview" id="lightboxImg">
+  </div>
+
+  <script src="/static/js/app.js"></script>
+</body>
+</html>

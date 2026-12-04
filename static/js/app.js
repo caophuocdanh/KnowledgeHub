@@ -387,17 +387,9 @@
           </div>
 
           <div class="aside-card" id="exploreBox" style="display:none;">
-            <div id="asideTagsWrap" style="display:none;margin-bottom:12px;">
-              <div class="aside-title">Tags bài viết</div>
-              <div class="aside-tag-list" id="asideTagList"></div>
-            </div>
-            <div id="asideCatsWrap" style="display:none;">
-              <div class="aside-title">Danh mục</div>
-              <ul class="aside-cat-list" id="asideCatList"></ul>
-            </div>
+            <div class="aside-title">Tags bài viết</div>
+            <div class="aside-tag-list" id="asideTagList"></div>
           </div>
-
-          <div id="postNavBox" style="display:none;"></div>
         </aside>
       </div>`;
 
@@ -433,17 +425,11 @@
       window.scrollTo({ top: 0, behavior: "smooth" });
     });
 
-    // Explore box: Article tags + top categories
+    // Article tags in right sidebar
     const exploreBox = document.getElementById("exploreBox");
-    const asideTagsWrap = document.getElementById("asideTagsWrap");
     const asideTagList = document.getElementById("asideTagList");
-    const asideCatsWrap = document.getElementById("asideCatsWrap");
-    const asideCatList = document.getElementById("asideCatList");
-    let showExplore = false;
-
     if (post.tags && post.tags.length) {
-      showExplore = true;
-      asideTagsWrap.style.display = "block";
+      exploreBox.style.display = "block";
       asideTagList.innerHTML = post.tags
         .map((t) => `<span class="tag-pill" data-tag="${escapeHtml(t.slug)}">#${escapeHtml(t.name)}</span>`)
         .join("");
@@ -456,34 +442,6 @@
           navigate(true);
         });
       });
-    }
-
-    if (categories && categories.length) {
-      showExplore = true;
-      asideCatsWrap.style.display = "block";
-      const topCats = categories.slice(0, 6);
-      asideCatList.innerHTML = topCats
-        .map(
-          (c) => `
-          <li class="aside-cat-item ${c.slug === post.category_slug ? "active" : ""}" data-cat="${escapeHtml(c.slug)}">
-            <span>${escapeHtml(c.name)}</span>
-            <span class="cat-count">${c.post_count}</span>
-          </li>`
-        )
-        .join("");
-      asideCatList.querySelectorAll(".aside-cat-item").forEach((el) => {
-        el.addEventListener("click", () => {
-          state.category = el.dataset.cat;
-          state.tag = "";
-          state.article = null;
-          state.page = 1;
-          navigate(true);
-        });
-      });
-    }
-
-    if (showExplore) {
-      exploreBox.style.display = "block";
     }
 
     const applyFontSize = (size) => {
@@ -571,43 +529,6 @@
       .then((r) => (r.ok ? r.json() : null))
       .then(async (relData) => {
         const catItems = relData && relData.items ? relData.items : [];
-        // Prev / Next navigation within the same category
-        const curIdx = catItems.findIndex((x) => x.slug === post.slug);
-        const prevPost = curIdx > 0 ? catItems[curIdx - 1] : null;
-        const nextPost = curIdx >= 0 && curIdx < catItems.length - 1 ? catItems[curIdx + 1] : null;
-        if (prevPost || nextPost) {
-          const navBox = document.getElementById("postNavBox");
-          navBox.style.display = "block";
-          navBox.innerHTML = `
-            <div class="aside-nav-pair">
-              ${
-                prevPost
-                  ? `<button type="button" class="aside-nav-btn prev" data-cat="${escapeHtml(prevPost.category_slug)}" data-slug="${escapeHtml(prevPost.slug)}">
-                      <span class="aside-nav-dir">← Trước</span>
-                      <span class="aside-nav-title">${escapeHtml(prevPost.title)}</span>
-                    </button>`
-                  : `<div></div>`
-              }
-              ${
-                nextPost
-                  ? `<button type="button" class="aside-nav-btn next" data-cat="${escapeHtml(nextPost.category_slug)}" data-slug="${escapeHtml(nextPost.slug)}">
-                      <span class="aside-nav-dir">Tiếp →</span>
-                      <span class="aside-nav-title">${escapeHtml(nextPost.title)}</span>
-                    </button>`
-                  : `<div></div>`
-              }
-            </div>`;
-          navBox.querySelectorAll(".aside-nav-btn").forEach((btn) => {
-            btn.addEventListener("click", () => {
-              state.article = {
-                category_slug: btn.dataset.cat,
-                post_slug: btn.dataset.slug
-              };
-              navigate(true);
-            });
-          });
-        }
-
         const others = catItems.filter((x) => x.slug !== post.slug).slice(0, 6);
         if (others.length) {
           renderRelatedList(others, "Cùng danh mục");

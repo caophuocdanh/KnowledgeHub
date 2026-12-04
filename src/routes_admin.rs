@@ -7,8 +7,15 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::ai::{
+    self, AiArticleOutput, AiAssistRequest, AiGenerateImageRequest, AiGenerateRequest,
+    AiModelsResponse, AiTestResponse,
+};
 use crate::auth::{
     create_session, delete_session, verify_password, AdminUser, SESSION_COOKIE_NAME,
+};
+use crate::env_store::{
+    self, mask_keys, ImportMode, MaskedApiKey, DEFAULT_GEMINI_IMAGE_MODEL, DEFAULT_GEMINI_MODEL,
 };
 use crate::server::AppState;
 use crate::utils::{sanitize_html, slugify};
@@ -646,18 +653,52 @@ pub async fn admin_delete_post(
 
 // --- Settings ---
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
+pub struct SettingsResponse {
+    pub posts_per_page: i64,
+    pub ai_model: String,
+    pub ai_image_model: String,
+    pub ai_system_tone: String,
+    pub gemini_key_count: usize,
+    pub gemini_keys_masked: Vec<MaskedApiKey>,
+}
+
+#[derive(Deserialize)]
 pub struct SettingsPayload {
     pub posts_per_page: i64,
+    #[serde(default)]
+    pub ai_model: Option<String>,
+    #[serde(default)]
+    pub ai_image_model: Option<String>,
+    #[serde(default)]
+    pub ai_system_tone: Option<String>,
 }
 
 pub async fn admin_get_settings(
     State(state): State<AppState>,
     _user: AdminUser,
-) -> Json<SettingsPayload> {
+) -> Json<SettingsResponse> {
     let val = state.db.get_setting("posts_per_page", "15").await;
     let posts_per_page = val.parse::<i64>().unwrap_or(15).clamp(10, 20);
-    Json(SettingsPayload { posts_per_page })
+    let ai_model = state
+        .db
+        .get_setting("ai_model", DEFAULT_GEMINI_MODEL)
+        .await;
+    let ai_image_model = state
+        .db
+        .get_setting("ai_image_model", DEFAULT_GEMINI_IMAGE_MODEL)
+        .await;
+    let ai_system_tone = state.db.get_setting("ai_system_tone", "").await;
+    let keys = env_store::load_gemini_keys(&state.env_path).await;
+
+    Json(SettingsResponse {
+        posts_per_page,
+        ai_model,
+        ai_image_model,
+        ai_system_tone,
+        gemini_key_count: keys.len(),
+        gemini_keys_masked: mask_keys(&keys),
+    })
 }
 
 pub async fn admin_update_settings(
@@ -677,9 +718,253 @@ pub async fn admin_update_settings(
         .await
         .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
+    if let Some(model) = payload.ai_model {
+        let trimmed = model.trim().trim_start_matches("models/");
+        let final_model = if trimmed.is_empty() {
+            DEFAULT_GEMINI_MODEL
+        } else {
+            trimmed
+        };
+        state
+            .db
+            .set_setting("ai_model", final_model)
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+
+    if let Some(img_model) = payload.ai_image_model {
+        let trimmed = img_model.trim().trim_start_matches("models/");
+        let final_model = if trimmed.is_empty() {
+            DEFAULT_GEMINI_IMAGE_MODEL
+        } else {
+            trimmed
+        };
+        state
+            .db
+            .set_setting("ai_image_model", final_model)
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+
+    if let Some(tone) = payload.ai_system_tone {
+        state
+            .db
+            .set_setting("ai_system_tone", tone.trim())
+            .await
+            .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    }
+
     Ok(Json(ApiMessage {
         message: "Đã lưu cài đặt".to_string(),
     }))
+}
+
+// --- AI (.env Keys & Gemini Backend) ---
+
+#[derive(Serialize)]
+pub struct AiKeysListResponse {
+    pub key_count: usize,
+    pub keys: Vec<MaskedApiKey>,
+}
+
+#[derive(Deserialize)]
+pub struct AiKeysImportPayload {
+    pub raw_text: String,
+    #[serde(default = "default_import_mode")]
+    pub mode: ImportMode,
+}
+
+fn default_import_mode() -> ImportMode {
+    ImportMode::Append
+}
+
+#[derive(Serialize)]
+pub struct AiKeysImportResponse {
+    pub message: String,
+    pub imported_count: usize,
+    pub key_count: usize,
+    pub keys: Vec<MaskedApiKey>,
+}
+
+pub async fn admin_ai_list_keys(
+    State(state): State<AppState>,
+    _user: AdminUser,
+) -> Json<AiKeysListResponse> {
+    let keys = env_store::load_gemini_keys(&state.env_path).await;
+    Json(AiKeysListResponse {
+        key_count: keys.len(),
+        keys: mask_keys(&keys),
+    })
+}
+
+pub async fn admin_ai_import_keys(
+    State(state): State<AppState>,
+    _user: AdminUser,
+    Json(payload): Json<AiKeysImportPayload>,
+) -> Result<Json<AiKeysImportResponse>, (StatusCode, Json<ApiMessage>)> {
+    let (all_keys, imported_count) =
+        env_store::import_gemini_keys(&state.env_path, &payload.raw_text, payload.mode)
+            .await
+            .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+
+    Ok(Json(AiKeysImportResponse {
+        message: format!(
+            "Đã import {} API key vào .env (tổng {} key khả dụng).",
+            imported_count,
+            all_keys.len()
+        ),
+        imported_count,
+        key_count: all_keys.len(),
+        keys: mask_keys(&all_keys),
+    }))
+}
+
+pub async fn admin_ai_delete_key(
+    State(state): State<AppState>,
+    _user: AdminUser,
+    Path(index): Path<usize>,
+) -> Result<Json<AiKeysListResponse>, (StatusCode, Json<ApiMessage>)> {
+    let remaining = env_store::delete_gemini_key(&state.env_path, Some(index))
+        .await
+        .map_err(|e| err_resp(StatusCode::BAD_REQUEST, e))?;
+    Ok(Json(AiKeysListResponse {
+        key_count: remaining.len(),
+        keys: mask_keys(&remaining),
+    }))
+}
+
+pub async fn admin_ai_clear_keys(
+    State(state): State<AppState>,
+    _user: AdminUser,
+) -> Result<Json<AiKeysListResponse>, (StatusCode, Json<ApiMessage>)> {
+    let remaining = env_store::delete_gemini_key(&state.env_path, None)
+        .await
+        .map_err(|e| err_resp(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(AiKeysListResponse {
+        key_count: remaining.len(),
+        keys: mask_keys(&remaining),
+    }))
+}
+
+pub async fn admin_ai_models(
+    State(state): State<AppState>,
+    _user: AdminUser,
+) -> Json<AiModelsResponse> {
+    let keys = env_store::load_gemini_keys(&state.env_path).await;
+    Json(ai::list_models(&state.ai_api_base, &keys).await)
+}
+
+pub async fn admin_ai_test(
+    State(state): State<AppState>,
+    _user: AdminUser,
+) -> Result<Json<AiTestResponse>, (StatusCode, Json<ApiMessage>)> {
+    let keys = env_store::load_gemini_keys(&state.env_path).await;
+    let model = state
+        .db
+        .get_setting("ai_model", DEFAULT_GEMINI_MODEL)
+        .await;
+    let res = ai::test_keys(&state.ai_api_base, &model, &keys)
+        .await
+        .map_err(|(status, msg)| err_resp(status, msg))?;
+    Ok(Json(res))
+}
+
+pub async fn admin_ai_generate(
+    State(state): State<AppState>,
+    _user: AdminUser,
+    Json(payload): Json<AiGenerateRequest>,
+) -> Result<Json<AiArticleOutput>, (StatusCode, Json<ApiMessage>)> {
+    let keys = env_store::load_gemini_keys(&state.env_path).await;
+    let model = state
+        .db
+        .get_setting("ai_model", DEFAULT_GEMINI_MODEL)
+        .await;
+    let image_model = state
+        .db
+        .get_setting("ai_image_model", DEFAULT_GEMINI_IMAGE_MODEL)
+        .await;
+    let tone = state.db.get_setting("ai_system_tone", "").await;
+
+    let output = ai::generate_article(
+        &state.ai_api_base,
+        &model,
+        &image_model,
+        &tone,
+        &keys,
+        &state.db.upload_dir,
+        payload,
+    )
+    .await
+    .map_err(|(status, msg)| err_resp(status, msg))?;
+
+    Ok(Json(output))
+}
+
+#[derive(Serialize)]
+pub struct AiGenerateImageResponse {
+    pub url: String,
+    pub caption: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+pub async fn admin_ai_generate_image(
+    State(state): State<AppState>,
+    _user: AdminUser,
+    Json(payload): Json<AiGenerateImageRequest>,
+) -> Result<Json<AiGenerateImageResponse>, (StatusCode, Json<ApiMessage>)> {
+    let keys = env_store::load_gemini_keys(&state.env_path).await;
+    let model = state
+        .db
+        .get_setting("ai_model", DEFAULT_GEMINI_MODEL)
+        .await;
+    let image_model = state
+        .db
+        .get_setting("ai_image_model", DEFAULT_GEMINI_IMAGE_MODEL)
+        .await;
+
+    let (info, warning) = ai::generate_and_save_image(
+        &state.ai_api_base,
+        &image_model,
+        &model,
+        &keys,
+        &state.db.upload_dir,
+        payload,
+    )
+    .await
+    .map_err(|(status, msg)| err_resp(status, msg))?;
+
+    Ok(Json(AiGenerateImageResponse {
+        url: info.url,
+        caption: info.caption,
+        warning,
+    }))
+}
+
+pub async fn admin_ai_assist(
+    State(state): State<AppState>,
+    _user: AdminUser,
+    Json(payload): Json<AiAssistRequest>,
+) -> Result<Json<AiArticleOutput>, (StatusCode, Json<ApiMessage>)> {
+    let keys = env_store::load_gemini_keys(&state.env_path).await;
+    let model = state
+        .db
+        .get_setting("ai_model", DEFAULT_GEMINI_MODEL)
+        .await;
+    let tone = state.db.get_setting("ai_system_tone", "").await;
+
+    let output = ai::assist_article(
+        &state.ai_api_base,
+        &model,
+        &tone,
+        &keys,
+        &state.db.upload_dir,
+        payload,
+    )
+    .await
+    .map_err(|(status, msg)| err_resp(status, msg))?;
+
+    Ok(Json(output))
 }
 
 // --- Image Upload ---

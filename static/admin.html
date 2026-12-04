@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Quản trị — KnowledgeHub</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/css/style.css">
   <link rel="stylesheet" href="/static/vendor/quill/quill.snow.css">
 </head>
@@ -108,6 +109,110 @@
             <button type="button" id="cancelEditBtn" class="btn btn-sm">← Quay lại danh sách</button>
           </div>
 
+          <!-- AI Writing Studio -->
+          <div id="aiStudioPanel" class="ai-studio">
+            <div class="ai-studio-header">
+              <div class="ai-studio-title-wrap">
+                <span class="ai-badge">AI Gemini</span>
+                <div>
+                  <strong style="font-size:14.5px;">Trợ lý viết bài thông minh</strong>
+                  <div id="aiStudioMeta" class="ai-studio-meta">Đang kiểm tra cấu hình...</div>
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <button type="button" id="aiGoSettingsBtn" class="btn btn-sm" style="display:none;">Cấu hình API Key</button>
+                <button type="button" id="aiTogglePanelBtn" class="btn btn-sm">Thu gọn</button>
+              </div>
+            </div>
+
+            <div id="aiStudioBody" class="ai-studio-body">
+              <div class="ai-mode-tabs">
+                <button type="button" class="ai-mode-tab active" data-ai-mode="topic">1. Viết từ Chủ đề</button>
+                <button type="button" class="ai-mode-tab" data-ai-mode="notes_and_images">2. Từ Ý chính &amp; Hình ảnh</button>
+              </div>
+
+              <div class="ai-controls-grid">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="aiTopicInput" id="aiTopicLabel">Chủ đề / Yêu cầu bài viết *</label>
+                  <input type="text" id="aiTopicInput" class="form-control" placeholder="Ví dụ: Hướng dẫn cài đặt và kết nối VPN công ty cho nhân viên mới">
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="aiStyleSelect">Phong cách bài viết</label>
+                  <select id="aiStyleSelect" class="form-control">
+                    <option value="auto">Tự động phù hợp</option>
+                    <option value="sop">Hướng dẫn từng bước (SOP)</option>
+                    <option value="announcement">Thông báo nội bộ</option>
+                    <option value="faq">Hỏi &amp; Đáp (FAQ)</option>
+                    <option value="knowledge">Tổng hợp kiến thức</option>
+                  </select>
+                </div>
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="aiLengthSelect">Độ dài</label>
+                  <select id="aiLengthSelect" class="form-control">
+                    <option value="short">Ngắn gọn</option>
+                    <option value="medium" selected>Tiêu chuẩn</option>
+                    <option value="detailed">Chi tiết</option>
+                  </select>
+                </div>
+              </div>
+
+              <div id="aiModeNotesFields" style="display:none;margin-top:12px;">
+                <div class="form-group">
+                  <label for="aiNotesInput">Ý chính / Ghi chú thô / Dữ liệu rời rạc</label>
+                  <textarea id="aiNotesInput" class="form-control" rows="4" placeholder="- Nhập các gạch đầu dòng, đoạn nháp hoặc lưu ý quan trọng...&#10;- AI sẽ sắp xếp bố cục, viết lại mượt mà và chèn ảnh vào đúng vị trí."></textarea>
+                </div>
+
+                <div class="form-group" style="margin-bottom:8px;">
+                  <label>Hình ảnh đầu vào cho AI (hỗ trợ Gemini Vision đọc ảnh &amp; tự chèn vào bài)</label>
+                  <div id="aiImageDropzone" class="ai-image-dropzone" tabindex="0">
+                    <span>Kéo thả nhiều ảnh vào đây, bấm để chọn file, hoặc nhấn <strong>Ctrl+V</strong> để dán ảnh</span>
+                    <input type="file" id="aiImageInput" accept="image/*" multiple style="display:none;">
+                  </div>
+                  <div id="aiImageList" class="ai-image-grid"></div>
+                </div>
+              </div>
+
+              <div id="aiTopicNotesWrap" style="margin-top:10px;">
+                <div class="form-group" style="margin-bottom:0;">
+                  <label for="aiTopicExtraNotes">Ghi chú thêm cho chủ đề (tùy chọn)</label>
+                  <input type="text" id="aiTopicExtraNotes" class="form-control" placeholder="Ví dụ: Đối tượng là nhân viên văn phòng không rành kỹ thuật, thêm mục xử lý lỗi thường gặp">
+                </div>
+              </div>
+
+              <div class="ai-options-row">
+                <label class="ai-check-option">
+                  <input type="checkbox" id="aiUseWebSearch" checked>
+                  <span>Tìm kiếm bài viết trên Internet trước khi viết (Google Search)</span>
+                </label>
+                <div class="ai-check-option">
+                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0;">
+                    <input type="checkbox" id="aiAutoGenImages" checked>
+                    <span>AI tự tạo ảnh minh họa cho từng mục</span>
+                  </label>
+                  <select id="aiMaxImagesSelect" class="form-control" style="width:auto;padding:2px 8px;font-size:12.5px;">
+                    <option value="1">1 ảnh</option>
+                    <option value="2">2 ảnh</option>
+                    <option value="3" selected>3 ảnh</option>
+                    <option value="4">4 ảnh</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="ai-studio-actions">
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                  <button type="button" id="aiGenerateBtn" class="btn btn-primary">AI Tạo bài viết hoàn chỉnh</button>
+                  <button type="button" id="aiUndoBtn" class="btn" disabled>Hoàn tác AI</button>
+                </div>
+                <div id="aiStatusBanner" class="ai-status-banner" style="display:none;">
+                  <span class="ai-spinner"></span>
+                  <span id="aiStatusText">AI Gemini đang tìm kiếm Internet, viết bài và tạo ảnh minh họa...</span>
+                </div>
+              </div>
+
+              <div id="aiResearchSummary" class="ai-research-summary" style="display:none;"></div>
+            </div>
+          </div>
+
           <form id="postForm">
             <input type="hidden" id="editPostId">
             <div class="editor-grid-2">
@@ -139,6 +244,28 @@
 
             <div class="form-group">
               <label>Nội dung bài viết (hỗ trợ dán/kéo-thả ảnh)</label>
+              <div class="ai-inline-toolbar">
+                <span class="ai-inline-label">Biên tập AI:</span>
+                <input type="text" id="aiInlineInstruction" class="form-control ai-inline-input" placeholder="Yêu cầu bổ sung (tùy chọn), vd: viết ngắn gọn hơn, thêm lưu ý...">
+                <div class="ai-inline-buttons">
+                  <button type="button" class="btn btn-sm" data-ai-assist="rewrite">Trau chuốt lại</button>
+                  <button type="button" class="btn btn-sm" data-ai-assist="continue">Viết tiếp</button>
+                  <button type="button" class="btn btn-sm" data-ai-assist="expand">Mở rộng</button>
+                  <button type="button" class="btn btn-sm" data-ai-assist="fix_grammar">Sửa chính tả</button>
+                  <button type="button" class="btn btn-sm" data-ai-assist="summarize_meta">Sinh Mô tả &amp; Tags</button>
+                  <button type="button" class="btn btn-sm" id="aiInlineGenImgBtn">+ Tạo ảnh AI</button>
+                </div>
+              </div>
+              <div id="aiQuickImgBox" class="ai-quick-img-box" style="display:none;">
+                <input type="text" id="aiQuickImgPrompt" class="form-control" placeholder="Mô tả hình ảnh minh họa cần AI vẽ để chèn vào vị trí con trỏ...">
+                <select id="aiQuickImgRatio" class="form-control" style="width:auto;">
+                  <option value="16:9">16:9 (Ngang)</option>
+                  <option value="4:3">4:3</option>
+                  <option value="1:1">1:1 (Vuông)</option>
+                </select>
+                <button type="button" id="aiQuickImgRunBtn" class="btn btn-sm btn-primary">Vẽ &amp; Chèn ảnh</button>
+                <button type="button" id="aiQuickImgCancelBtn" class="btn btn-sm">Đóng</button>
+              </div>
               <div id="quillEditor" class="editor-container"></div>
             </div>
 
@@ -205,15 +332,81 @@
 
       <!-- Tab 3: Settings -->
       <section id="tab-settings" style="display:none;">
-        <div class="admin-card" style="max-width:460px;">
-          <h3 style="margin:0 0 12px 0;font-size:16px;">Cấu hình phân trang</h3>
-          <form id="settingsForm">
-            <div class="form-group">
-              <label for="postsPerPage">Số bài viết hiển thị mỗi trang (10 – 20)</label>
-              <input type="number" id="postsPerPage" class="form-control" min="10" max="20" value="15" required>
+        <div class="settings-grid">
+          <div class="admin-card">
+            <h3 style="margin:0 0 12px 0;font-size:16px;">Cấu hình phân trang</h3>
+            <form id="settingsForm">
+              <div class="form-group">
+                <label for="postsPerPage">Số bài viết hiển thị mỗi trang (10 – 20)</label>
+                <input type="number" id="postsPerPage" class="form-control" min="10" max="20" value="15" required>
+              </div>
+              <button type="submit" class="btn btn-primary">Lưu cài đặt</button>
+            </form>
+          </div>
+
+          <div class="admin-card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+              <div>
+                <h3 style="margin:0;font-size:16px;">Trợ lý AI Google Gemini (Lưu Key tại <code>.env</code>)</h3>
+                <div style="font-size:12.5px;color:var(--text-muted);margin-top:2px;">API keys được lưu bảo mật ở tệp <code>.env</code> trên máy chủ, hỗ trợ tự động chuyển key dự phòng khi hết quota.</div>
+              </div>
             </div>
-            <button type="submit" class="btn btn-primary">Lưu cài đặt</button>
-          </form>
+
+            <div class="form-group">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+                <label style="margin:0;">Danh sách Gemini API Keys (<span id="aiKeyCountLabel">0</span>)</label>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" id="aiTestKeysBtn" class="btn btn-sm">Kiểm tra kết nối</button>
+                  <button type="button" id="aiClearKeysBtn" class="btn btn-sm btn-danger">Xóa tất cả</button>
+                </div>
+              </div>
+              <div id="aiKeysList" class="ai-key-list"></div>
+              <div id="aiTestResults" class="ai-test-results" style="display:none;"></div>
+            </div>
+
+            <div class="ai-divider"></div>
+
+            <div class="form-group">
+              <label for="aiKeysImportInput">Import API Keys vào <code>.env</code></label>
+              <textarea id="aiKeysImportInput" class="form-control" rows="3" placeholder="Dán 1 hoặc nhiều Gemini API Key (mỗi dòng 1 key, cách nhau dấu phẩy, hoặc nội dung tệp .env như GEMINI_API_KEYS=...)"></textarea>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+                <input type="file" id="aiKeysFileInput" accept=".env,.txt,text/plain" style="display:none;">
+                <button type="button" id="aiPickEnvFileBtn" class="btn btn-sm">Chọn tệp .env / .txt</button>
+                <select id="aiImportMode" class="form-control" style="width:auto;min-width:190px;padding:4px 8px;font-size:13px;">
+                  <option value="append">Thêm vào danh sách hiện có</option>
+                  <option value="replace">Thay thế toàn bộ danh sách</option>
+                </select>
+                <button type="button" id="aiImportKeysBtn" class="btn btn-sm btn-primary">Import &amp; Lưu vào .env</button>
+              </div>
+            </div>
+
+            <div class="ai-divider"></div>
+
+            <form id="aiConfigForm">
+              <div class="form-group">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;gap:8px;">
+                  <label for="aiModelSelect" style="margin:0;">Model Gemini mặc định</label>
+                  <button type="button" id="aiRefreshModelsBtn" class="btn btn-sm">Cập nhật model mới nhất</button>
+                </div>
+                <select id="aiModelSelect" class="form-control"></select>
+                <input type="text" id="aiModelCustom" class="form-control" style="margin-top:8px;display:none;" placeholder="Nhập chính xác ID model Gemini, ví dụ: gemini-4-hydrogen">
+                <div id="aiModelsNote" style="font-size:12px;color:var(--text-muted);margin-top:4px;"></div>
+              </div>
+
+              <div class="form-group">
+                <label for="aiImageModelSelect">Model AI tạo hình ảnh minh họa</label>
+                <select id="aiImageModelSelect" class="form-control"></select>
+                <input type="text" id="aiImageModelCustom" class="form-control" style="margin-top:8px;display:none;" placeholder="Nhập chính xác ID model tạo ảnh, ví dụ: gemini-3.1-flash-image-preview">
+              </div>
+
+              <div class="form-group">
+                <label for="aiSystemTone">Giọng văn mặc định (tùy chọn)</label>
+                <textarea id="aiSystemTone" class="form-control" rows="2" placeholder="Ví dụ: Chuyên nghiệp, rõ ràng, thân thiện, chuẩn mực cho tài liệu nội bộ văn phòng tiếng Việt."></textarea>
+              </div>
+
+              <button type="submit" class="btn btn-primary">Lưu cấu hình AI</button>
+            </form>
+          </div>
         </div>
       </section>
     </main>

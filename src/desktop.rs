@@ -8,9 +8,10 @@ use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, DeleteObject, GetSysColor, GetSysColorBrush, SetBkColor, SetBkMode, SetTextColor,
-    UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_WINDOWTEXT,
-    DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HFONT, OPAQUE, OUT_DEFAULT_PRECIS,
+    CreateBitmap, CreateFontW, DeleteObject, GetSysColor, GetSysColorBrush, SetBkColor,
+    SetBkMode, SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, COLOR_BTNFACE,
+    COLOR_WINDOWTEXT, DEFAULT_CHARSET, DEFAULT_PITCH, FF_DONTCARE, FW_NORMAL, HFONT, OPAQUE,
+    OUT_DEFAULT_PRECIS,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -25,7 +26,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use crate::autostart;
 use crate::db::{DbManager, DbStats};
 use crate::server::{ServerController, ServerStatus};
-use crate::utils::generate_app_icon_rgba;
+use crate::utils::{
+    format_http_url, generate_app_icon_rgba, generate_app_icon_rgba_sized, is_valid_server_port,
+};
 
 // Control IDs
 const ID_BTN_OPEN_WEB: i32 = 101;
@@ -79,6 +82,8 @@ struct AppStateWin {
     h_edit_confirm: HWND,
     h_label_msg: HWND,
     h_font: HFONT,
+    h_icon_big: HICON,
+    h_icon_small: HICON,
 
     _tray: Option<TrayIcon>,
     menu_open_id: MenuId,
@@ -231,12 +236,12 @@ unsafe fn create_edit(
 
 impl AppStateWin {
     fn local_url(&self) -> String {
-        format!("http://127.0.0.1:{}", self.current_port)
+        format_http_url("127.0.0.1", self.current_port)
     }
 
     fn lan_url(&self) -> String {
         match &self.lan_ip {
-            Some(ip) => format!("http://{}:{}", ip, self.current_port),
+            Some(ip) => format_http_url(ip, self.current_port),
             None => "Không có IP LAN".to_string(),
         }
     }
@@ -267,8 +272,11 @@ impl AppStateWin {
             set_text(self.h_label_msg, "Lỗi: Cổng (Port) không hợp lệ.");
             return;
         };
-        if new_port < 1024 {
-            set_text(self.h_label_msg, "Lỗi: Port nên từ 1024 - 65535.");
+        if !is_valid_server_port(new_port) {
+            set_text(
+                self.h_label_msg,
+                "Lỗi: Port phải nằm trong khoảng 1 - 65535 (ví dụ: 80, 3000, 8080).",
+            );
             return;
         }
         let ctrl = self.server_ctrl.clone();
@@ -585,6 +593,12 @@ unsafe extern "system" fn wnd_proc(
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 let app = Box::from_raw(ptr);
                 DeleteObject(app.h_font as _);
+                if !app.h_icon_big.is_null() {
+                    DestroyIcon(app.h_icon_big);
+                }
+                if !app.h_icon_small.is_null() {
+                    DestroyIcon(app.h_icon_small);
+                }
                 drop(app);
             }
             PostQuitMessage(0);
@@ -592,6 +606,41 @@ unsafe extern "system" fn wnd_proc(
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+unsafe fn create_hicon_from_rgba(rgba: &[u8], w: u32, h: u32) -> HICON {
+    let mut bgra = Vec::with_capacity(rgba.len());
+    for chunk in rgba.chunks_exact(4) {
+        bgra.push(chunk[2]);
+        bgra.push(chunk[1]);
+        bgra.push(chunk[0]);
+        bgra.push(chunk[3]);
+    }
+
+    let hbm_color = CreateBitmap(w as i32, h as i32, 1, 32, bgra.as_ptr() as _);
+    if hbm_color.is_null() {
+        return null_mut();
+    }
+
+    let mask_row_bytes = ((w + 31) / 32 * 4) as usize;
+    let mask = vec![0u8; mask_row_bytes * h as usize];
+    let hbm_mask = CreateBitmap(w as i32, h as i32, 1, 1, mask.as_ptr() as _);
+    if hbm_mask.is_null() {
+        DeleteObject(hbm_color as _);
+        return null_mut();
+    }
+
+    let info = ICONINFO {
+        fIcon: 1,
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: hbm_mask,
+        hbmColor: hbm_color,
+    };
+    let hicon = CreateIconIndirect(&info);
+    DeleteObject(hbm_color as _);
+    DeleteObject(hbm_mask as _);
+    hicon
 }
 
 pub struct DesktopApp;
@@ -615,6 +664,12 @@ impl DesktopApp {
             let hinstance: HINSTANCE = GetModuleHandleW(null());
             let class_name = to_wide("KnowledgeHubWin32Class");
 
+            let (rgba_big, bw, bh) = generate_app_icon_rgba_sized(32);
+            let h_icon_big = create_hicon_from_rgba(&rgba_big, bw, bh);
+            let (rgba_small, sw, sh) = generate_app_icon_rgba_sized(16);
+            let h_icon_small = create_hicon_from_rgba(&rgba_small, sw, sh);
+
+            let fallback_icon = LoadIconW(null_mut(), IDI_APPLICATION);
             let wc = WNDCLASSEXW {
                 cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                 style: CS_HREDRAW | CS_VREDRAW,
@@ -622,12 +677,20 @@ impl DesktopApp {
                 cbClsExtra: 0,
                 cbWndExtra: 0,
                 hInstance: hinstance,
-                hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+                hIcon: if h_icon_big.is_null() {
+                    fallback_icon
+                } else {
+                    h_icon_big
+                },
                 hCursor: LoadCursorW(null_mut(), IDC_ARROW),
                 hbrBackground: GetSysColorBrush(COLOR_BTNFACE),
                 lpszMenuName: null(),
                 lpszClassName: class_name.as_ptr(),
-                hIconSm: null_mut(),
+                hIconSm: if h_icon_small.is_null() {
+                    h_icon_big
+                } else {
+                    h_icon_small
+                },
             };
             RegisterClassExW(&wc);
 
@@ -667,6 +730,13 @@ impl DesktopApp {
                 hinstance,
                 null(),
             );
+
+            if !h_icon_big.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, h_icon_big as LPARAM);
+            }
+            if !h_icon_small.is_null() {
+                SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, h_icon_small as LPARAM);
+            }
 
             let font_name = to_wide("Segoe UI");
             let h_font = CreateFontW(
@@ -771,7 +841,7 @@ impl DesktopApp {
                 0,
                 h_font,
             );
-            let local_url = format!("http://127.0.0.1:{}", port);
+            let local_url = format_http_url("127.0.0.1", port);
             let h_edit_local = create_edit(
                 hwnd,
                 &local_url,
@@ -798,7 +868,7 @@ impl DesktopApp {
 
             let lan_ip = local_ip_address::local_ip().ok().map(|ip| ip.to_string());
             let lan_url = match &lan_ip {
-                Some(ip) => format!("http://{}:{}", ip, port),
+                Some(ip) => format_http_url(ip, port),
                 None => "Không có IP LAN".to_string(),
             };
             create_ctrl(
@@ -1112,6 +1182,8 @@ impl DesktopApp {
                 h_edit_confirm,
                 h_label_msg,
                 h_font,
+                h_icon_big,
+                h_icon_small,
                 _tray: tray,
                 menu_open_id,
                 menu_web_id,

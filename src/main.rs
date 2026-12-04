@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod auth;
 mod autostart;
 mod db;
 mod desktop;
+mod env_store;
 mod routes_admin;
 mod routes_public;
 mod seed;
@@ -19,7 +21,7 @@ use single_instance::SingleInstance;
 use db::DbManager;
 use desktop::DesktopApp;
 use server::ServerController;
-use utils::{resolve_base_dir, resolve_static_dir};
+use utils::{format_http_url, resolve_base_dir, resolve_static_dir};
 
 fn main() {
     let start_minimized = std::env::args().any(|a| a == "--minimized");
@@ -48,12 +50,12 @@ fn main() {
     let instance = SingleInstance::new("KnowledgeHub_Internal_KB_Lock").ok();
     if let Some(ref inst) = instance {
         if !inst.is_single() {
-            let _ = open::that(format!("http://127.0.0.1:{}", port));
+            let _ = open::that(format_http_url("127.0.0.1", port));
             return;
         }
     }
 
-    let server_ctrl = ServerController::new(db.clone(), static_dir);
+    let server_ctrl = ServerController::new(db.clone(), static_dir, base_dir.join(".env"));
     let ctrl_clone = server_ctrl.clone();
     rt.spawn(async move {
         let _ = ctrl_clone.start_on_port(port).await;

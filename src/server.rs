@@ -1,8 +1,13 @@
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::header::{CONTENT_SECURITY_POLICY, X_CONTENT_TYPE_OPTIONS};
+use axum::http::HeaderValue;
+use axum::middleware::{self, Next};
+use axum::response::Response;
 use axum::routing::{delete, get, post, put};
 use axum::Router;
 use tokio::sync::{oneshot, Mutex, RwLock};
@@ -19,6 +24,7 @@ pub struct AppState {
     pub static_dir: PathBuf,
     pub env_path: PathBuf,
     pub ai_api_base: String,
+    pub ai_job_handles: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -94,6 +100,7 @@ impl ServerController {
             static_dir: self.static_dir.clone(),
             env_path: self.env_path.clone(),
             ai_api_base: DEFAULT_GEMINI_API_BASE.to_string(),
+            ai_job_handles: Arc::new(Mutex::new(HashMap::new())),
         };
         let app = build_router(state);
 
@@ -111,9 +118,30 @@ impl ServerController {
     }
 }
 
+async fn harden_svg_uploads(req: Request, next: Next) -> Response {
+    let is_svg = req
+        .uri()
+        .path()
+        .to_ascii_lowercase()
+        .ends_with(".svg");
+    let mut resp = next.run(req).await;
+    if is_svg {
+        resp.headers_mut().insert(
+            CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+        );
+        resp.headers_mut().insert(
+            X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+    }
+    resp
+}
+
 pub fn build_router(state: AppState) -> Router {
     let static_service = ServeDir::new(&state.static_dir);
-    let uploads_service = ServeDir::new(&state.db.upload_dir);
+    let uploads_service = axum::routing::get_service(ServeDir::new(&state.db.upload_dir))
+        .layer(middleware::from_fn(harden_svg_uploads));
 
     Router::new()
         // Auth & Setup
@@ -168,19 +196,41 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/admin/ai/models", get(routes_admin::admin_ai_models))
         .route("/api/admin/ai/test", post(routes_admin::admin_ai_test))
         .route(
-            "/api/admin/ai/generate",
-            post(routes_admin::admin_ai_generate)
-                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
-        )
-        .route(
-            "/api/admin/ai/generate-image",
-            post(routes_admin::admin_ai_generate_image)
+            "/api/admin/ai/outline",
+            post(routes_admin::admin_ai_outline)
                 .layer(DefaultBodyLimit::max(1024 * 1024)),
         )
         .route(
-            "/api/admin/ai/assist",
-            post(routes_admin::admin_ai_assist)
+            "/api/admin/ai/write",
+            post(routes_admin::admin_ai_write)
+                .layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
+            "/api/admin/ai/revise",
+            post(routes_admin::admin_ai_revise)
                 .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
+            "/api/admin/ai/revise-selection",
+            post(routes_admin::admin_ai_revise_selection)
+                .layer(DefaultBodyLimit::max(1024 * 1024)),
+        )
+        .route(
+            "/api/admin/ai/meta",
+            post(routes_admin::admin_ai_meta)
+                .layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+        )
+        .route(
+            "/api/admin/ai/jobs",
+            get(routes_admin::admin_ai_list_jobs).post(routes_admin::admin_ai_create_job),
+        )
+        .route(
+            "/api/admin/ai/jobs/{id}",
+            get(routes_admin::admin_ai_get_job).delete(routes_admin::admin_ai_delete_job),
+        )
+        .route(
+            "/api/admin/ai/jobs/{id}/cancel",
+            post(routes_admin::admin_ai_cancel_job),
         )
         // Public APIs
         .route("/api/categories", get(routes_public::api_categories))

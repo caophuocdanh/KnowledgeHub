@@ -31,6 +31,12 @@ pub fn verify_password(password: &str, hash: &str) -> bool {
 }
 
 pub async fn create_session(pool: &sqlx::SqlitePool, user_id: i64) -> Result<String, String> {
+    let now = Utc::now().to_rfc3339();
+    let _ = sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+        .bind(&now)
+        .execute(pool)
+        .await;
+
     let token = Uuid::new_v4().to_string();
     let expires_at = (Utc::now() + Duration::days(7)).to_rfc3339();
     sqlx::query("INSERT INTO sessions (id, user_id, expires_at) VALUES (?, ?, ?)")

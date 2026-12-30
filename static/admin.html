@@ -51,7 +51,20 @@
     <main class="admin-main">
       <div class="admin-topbar">
         <h1 id="adminPageTitle">Quản lý bài viết</h1>
-        <button type="button" id="newPostBtn" class="btn btn-primary">+ Viết bài mới</button>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" id="aiJobsToggleBtn" class="btn" style="display:none;">
+            Tác vụ AI (<span id="aiJobsBadge">0</span>)
+          </button>
+          <button type="button" id="newPostBtn" class="btn btn-primary">+ Viết bài mới</button>
+        </div>
+      </div>
+
+      <div id="aiJobsPanel" class="ai-jobs-panel" style="display:none;">
+        <div class="ai-jobs-header">
+          <strong>Tác vụ AI chạy nền (bạn có thể làm việc khác hoặc F5 mà không mất kết quả)</strong>
+          <button type="button" id="aiJobsCloseBtn" class="btn btn-sm">Ẩn</button>
+        </div>
+        <div id="aiJobsList" class="ai-jobs-list"></div>
       </div>
 
       <div id="adminAlert" class="alert"></div>
@@ -109,13 +122,13 @@
             <button type="button" id="cancelEditBtn" class="btn btn-sm">← Quay lại danh sách</button>
           </div>
 
-          <!-- AI Writing Studio -->
+          <!-- AI Writing Assistant -->
           <div id="aiStudioPanel" class="ai-studio">
             <div class="ai-studio-header">
               <div class="ai-studio-title-wrap">
                 <span class="ai-badge">AI Gemini</span>
                 <div>
-                  <strong style="font-size:14.5px;">Trợ lý viết bài thông minh</strong>
+                  <strong style="font-size:14.5px;">Trợ lý viết &amp; sửa bài AI</strong>
                   <div id="aiStudioMeta" class="ai-studio-meta">Đang kiểm tra cấu hình...</div>
                 </div>
               </div>
@@ -127,89 +140,147 @@
 
             <div id="aiStudioBody" class="ai-studio-body">
               <div class="ai-mode-tabs">
-                <button type="button" class="ai-mode-tab active" data-ai-mode="topic">1. Viết từ Chủ đề</button>
-                <button type="button" class="ai-mode-tab" data-ai-mode="notes_and_images">2. Từ Ý chính &amp; Hình ảnh</button>
+                <button type="button" class="ai-mode-tab active" data-ai-tab="write">1. Viết bài mới</button>
+                <button type="button" class="ai-mode-tab" data-ai-tab="revise">2. Sửa từ bài viết mẫu</button>
               </div>
 
-              <div class="ai-controls-grid">
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="aiTopicInput" id="aiTopicLabel">Chủ đề / Yêu cầu bài viết *</label>
-                  <input type="text" id="aiTopicInput" class="form-control" placeholder="Ví dụ: Hướng dẫn cài đặt và kết nối VPN công ty cho nhân viên mới">
-                </div>
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="aiStyleSelect">Phong cách bài viết</label>
-                  <select id="aiStyleSelect" class="form-control">
-                    <option value="auto">Tự động phù hợp</option>
-                    <option value="sop">Hướng dẫn từng bước (SOP)</option>
-                    <option value="announcement">Thông báo nội bộ</option>
-                    <option value="faq">Hỏi &amp; Đáp (FAQ)</option>
-                    <option value="knowledge">Tổng hợp kiến thức</option>
-                  </select>
-                </div>
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="aiLengthSelect">Độ dài</label>
-                  <select id="aiLengthSelect" class="form-control">
-                    <option value="short">Ngắn gọn</option>
-                    <option value="medium" selected>Tiêu chuẩn</option>
-                    <option value="detailed">Chi tiết</option>
-                  </select>
-                </div>
-              </div>
-
-              <div id="aiModeNotesFields" style="display:none;margin-top:12px;">
+              <!-- Mode 1: Write new article -->
+              <div id="aiTabWrite">
                 <div class="form-group">
-                  <label for="aiNotesInput">Ý chính / Ghi chú thô / Dữ liệu rời rạc</label>
-                  <textarea id="aiNotesInput" class="form-control" rows="4" placeholder="- Nhập các gạch đầu dòng, đoạn nháp hoặc lưu ý quan trọng...&#10;- AI sẽ sắp xếp bố cục, viết lại mượt mà và chèn ảnh vào đúng vị trí."></textarea>
+                  <label for="aiTopicInput">Chủ đề hoặc đoạn tóm tắt *</label>
+                  <textarea id="aiTopicInput" class="form-control" rows="3" placeholder="Nhập chủ đề (vd: Hướng dẫn bảo mật tài khoản công ty) hoặc dán đoạn tóm tắt các ý muốn viết. AI sẽ tự phát triển ý và định dạng bài viết rõ ràng..."></textarea>
                 </div>
 
-                <div class="form-group" style="margin-bottom:8px;">
-                  <label>Hình ảnh đầu vào cho AI (hỗ trợ Gemini Vision đọc ảnh &amp; tự chèn vào bài)</label>
-                  <div id="aiImageDropzone" class="ai-image-dropzone" tabindex="0">
-                    <span>Kéo thả nhiều ảnh vào đây, bấm để chọn file, hoặc nhấn <strong>Ctrl+V</strong> để dán ảnh</span>
-                    <input type="file" id="aiImageInput" accept="image/*" multiple style="display:none;">
+                <div class="ai-controls-grid">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="aiArticleType">Loại bài viết (Preset)</label>
+                    <select id="aiArticleType" class="form-control">
+                      <option value="auto">Tự động phù hợp</option>
+                      <option value="sop">Quy trình từng bước (SOP)</option>
+                      <option value="announcement">Thông báo nội bộ</option>
+                      <option value="faq">Hỏi &amp; Đáp (FAQ)</option>
+                      <option value="technical">Tài liệu kỹ thuật / IT</option>
+                      <option value="knowledge">Tổng hợp kiến thức</option>
+                    </select>
                   </div>
-                  <div id="aiImageList" class="ai-image-grid"></div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="aiDetailLevel">Mức độ bài viết</label>
+                    <select id="aiDetailLevel" class="form-control">
+                      <option value="detailed">Chi tiết (đầy đủ bước, ví dụ, lưu ý)</option>
+                      <option value="simple">Đơn giản (ngắn gọn, súc tích)</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="aiTargetAudience">Đối tượng đọc (tùy chọn)</label>
+                    <input type="text" id="aiTargetAudience" class="form-control" placeholder="Vd: Nhân viên mới, Toàn công ty, IT...">
+                  </div>
                 </div>
-              </div>
 
-              <div id="aiTopicNotesWrap" style="margin-top:10px;">
-                <div class="form-group" style="margin-bottom:0;">
-                  <label for="aiTopicExtraNotes">Ghi chú thêm cho chủ đề (tùy chọn)</label>
-                  <input type="text" id="aiTopicExtraNotes" class="form-control" placeholder="Ví dụ: Đối tượng là nhân viên văn phòng không rành kỹ thuật, thêm mục xử lý lỗi thường gặp">
+                <div class="form-group" style="margin-top:10px;margin-bottom:0;">
+                  <label for="aiWriteExtra">Yêu cầu thêm (tùy chọn)</label>
+                  <input type="text" id="aiWriteExtra" class="form-control" placeholder="Vd: Thêm bảng so sánh, nhấn mạnh lỗi thường gặp...">
                 </div>
-              </div>
 
-              <div class="ai-options-row">
-                <label class="ai-check-option">
-                  <input type="checkbox" id="aiUseWebSearch" checked>
-                  <span>Tìm kiếm bài viết trên Internet trước khi viết (Google Search)</span>
-                </label>
-                <div class="ai-check-option">
-                  <label style="display:flex;align-items:center;gap:6px;cursor:pointer;margin:0;">
-                    <input type="checkbox" id="aiAutoGenImages" checked>
-                    <span>AI tự tạo ảnh minh họa cho từng mục</span>
+                <div class="ai-options-row">
+                  <label class="ai-check-option">
+                    <input type="checkbox" id="aiUseWebSearch">
+                    <span>Tìm kiếm Internet trước khi viết (Google Search)</span>
                   </label>
-                  <select id="aiMaxImagesSelect" class="form-control" style="width:auto;padding:2px 8px;font-size:12.5px;">
-                    <option value="1">1 ảnh</option>
-                    <option value="2">2 ảnh</option>
-                    <option value="3" selected>3 ảnh</option>
-                    <option value="4">4 ảnh</option>
-                  </select>
+                  <label class="ai-check-option">
+                    <input type="checkbox" id="aiIncludeSvg">
+                    <span>Vẽ Sơ đồ / Infographic SVG minh họa</span>
+                  </label>
+                  <label class="ai-check-option">
+                    <input type="checkbox" id="aiIncludeChecklist">
+                    <span>Thêm Checklist hành động cuối bài</span>
+                  </label>
+                </div>
+
+                <!-- Interactive Outline Box -->
+                <div id="aiOutlineBox" class="ai-outline-box" style="display:none;">
+                  <div class="ai-outline-header">
+                    <strong>Dàn ý đề xuất (có thể chỉnh sửa trước khi viết)</strong>
+                    <div style="display:flex;gap:6px;">
+                      <button type="button" id="aiAddOutlineBtn" class="btn btn-sm">+ Thêm mục</button>
+                      <button type="button" id="aiClearOutlineBtn" class="btn btn-sm">Xóa dàn ý</button>
+                    </div>
+                  </div>
+                  <div id="aiOutlineList" class="ai-outline-list"></div>
+                </div>
+
+                <div class="ai-studio-actions">
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    <button type="button" id="aiOutlineBtn" class="btn">1. Tạo dàn ý (Outline)</button>
+                    <button type="button" id="aiWriteBtn" class="btn btn-primary">2. AI Viết bài mới</button>
+                  </div>
                 </div>
               </div>
 
-              <div class="ai-studio-actions">
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                  <button type="button" id="aiGenerateBtn" class="btn btn-primary">AI Tạo bài viết hoàn chỉnh</button>
-                  <button type="button" id="aiUndoBtn" class="btn" disabled>Hoàn tác AI</button>
+              <!-- Mode 2: Revise from sample article -->
+              <div id="aiTabRevise" style="display:none;">
+                <div class="form-group">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:8px;flex-wrap:wrap;">
+                    <label for="aiSampleInput" style="margin:0;">Nội dung bài viết mẫu *</label>
+                    <button type="button" id="aiLoadFromEditorBtn" class="btn btn-sm">Lấy nội dung đang soạn</button>
+                  </div>
+                  <textarea id="aiSampleInput" class="form-control" rows="5" placeholder="Dán bài viết mẫu (văn bản thô, ghi chú họp, hoặc HTML) vào đây, hoặc bấm 'Lấy nội dung đang soạn' ở trên..."></textarea>
+                </div>
+                <div class="editor-grid-equal">
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="aiReviseMode">Kiểu chỉnh sửa</label>
+                    <select id="aiReviseMode" class="form-control">
+                      <option value="both">Sửa cả nội dung &amp; Format</option>
+                      <option value="content">Chỉ sửa nội dung (trau chuốt, làm rõ ý)</option>
+                      <option value="format">Chỉ sửa lại Format (giữ nguyên ý, chia mục đẹp)</option>
+                      <option value="expand">Mở rộng chi tiết &amp; thêm ví dụ</option>
+                      <option value="shorten">Rút gọn súc tích (cô đọng ý chính)</option>
+                      <option value="to_sop">Chuyển thành Quy trình từng bước (SOP)</option>
+                      <option value="fix_grammar">Sửa chính tả &amp; ngữ pháp tiếng Việt</option>
+                      <option value="add_faq">Giữ bài cũ + Thêm mục Hỏi đáp (FAQ) cuối bài</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="margin-bottom:0;">
+                    <label for="aiReviseInstruction">Yêu cầu sửa cụ thể (tùy chọn)</label>
+                    <input type="text" id="aiReviseInstruction" class="form-control" placeholder="Vd: Viết gọn lại, chuyển phần liệt kê thành danh sách, bổ sung lưu ý...">
+                  </div>
+                </div>
+                <div class="ai-studio-actions">
+                  <button type="button" id="aiReviseBtn" class="btn btn-primary">AI Sửa bài viết</button>
+                </div>
+              </div>
+
+              <!-- Preview Box before applying to editor -->
+              <div id="aiPreviewBox" class="ai-preview-box" style="display:none;">
+                <div class="ai-preview-header">
+                  <div>
+                    <strong style="font-size:14px;">Xem trước kết quả AI</strong>
+                    <span id="aiPreviewStats" style="font-size:12px;color:var(--text-muted);margin-left:8px;"></span>
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <button type="button" id="aiApplyPreviewBtn" class="btn btn-sm btn-primary">Áp dụng vào bài viết</button>
+                    <button type="button" id="aiDiscardPreviewBtn" class="btn btn-sm">Bỏ qua</button>
+                  </div>
+                </div>
+                <div id="aiPreviewMeta" class="ai-preview-meta"></div>
+                <div id="aiPreviewSources" class="ai-research-summary" style="display:none;margin-bottom:10px;"></div>
+                <div id="aiPreviewContent" class="ai-preview-content article-body"></div>
+              </div>
+
+              <!-- Shared Status, Preview Toggle & Undo Controls -->
+              <div class="ai-studio-footer-bar">
+                <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                  <button type="button" id="aiUndoBtn" class="btn btn-sm" disabled>Hoàn tác AI (0)</button>
+                  <button type="button" id="aiCancelBtn" class="btn btn-sm btn-danger" style="display:none;">Hủy</button>
+                  <label class="ai-check-option" style="font-size:12.5px;">
+                    <input type="checkbox" id="aiPreviewMode" checked>
+                    <span>Xem trước trước khi áp dụng</span>
+                  </label>
                 </div>
                 <div id="aiStatusBanner" class="ai-status-banner" style="display:none;">
                   <span class="ai-spinner"></span>
-                  <span id="aiStatusText">AI Gemini đang tìm kiếm Internet, viết bài và tạo ảnh minh họa...</span>
+                  <span id="aiStatusText">AI Gemini đang xử lý...</span>
                 </div>
               </div>
-
-              <div id="aiResearchSummary" class="ai-research-summary" style="display:none;"></div>
             </div>
           </div>
 
@@ -245,26 +316,16 @@
             <div class="form-group">
               <label>Nội dung bài viết (hỗ trợ dán/kéo-thả ảnh)</label>
               <div class="ai-inline-toolbar">
-                <span class="ai-inline-label">Biên tập AI:</span>
-                <input type="text" id="aiInlineInstruction" class="form-control ai-inline-input" placeholder="Yêu cầu bổ sung (tùy chọn), vd: viết ngắn gọn hơn, thêm lưu ý...">
+                <span class="ai-inline-label">Sửa đoạn bôi đen:</span>
                 <div class="ai-inline-buttons">
-                  <button type="button" class="btn btn-sm" data-ai-assist="rewrite">Trau chuốt lại</button>
-                  <button type="button" class="btn btn-sm" data-ai-assist="continue">Viết tiếp</button>
-                  <button type="button" class="btn btn-sm" data-ai-assist="expand">Mở rộng</button>
-                  <button type="button" class="btn btn-sm" data-ai-assist="fix_grammar">Sửa chính tả</button>
-                  <button type="button" class="btn btn-sm" data-ai-assist="summarize_meta">Sinh Mô tả &amp; Tags</button>
-                  <button type="button" class="btn btn-sm" id="aiInlineGenImgBtn">+ Tạo ảnh AI</button>
+                  <button type="button" class="btn btn-sm" data-ai-sel="rewrite">Trau chuốt</button>
+                  <button type="button" class="btn btn-sm" data-ai-sel="expand">Mở rộng</button>
+                  <button type="button" class="btn btn-sm" data-ai-sel="shorten">Rút gọn</button>
+                  <button type="button" class="btn btn-sm" data-ai-sel="fix_grammar">Sửa chính tả</button>
                 </div>
-              </div>
-              <div id="aiQuickImgBox" class="ai-quick-img-box" style="display:none;">
-                <input type="text" id="aiQuickImgPrompt" class="form-control" placeholder="Mô tả hình ảnh minh họa cần AI vẽ để chèn vào vị trí con trỏ...">
-                <select id="aiQuickImgRatio" class="form-control" style="width:auto;">
-                  <option value="16:9">16:9 (Ngang)</option>
-                  <option value="4:3">4:3</option>
-                  <option value="1:1">1:1 (Vuông)</option>
-                </select>
-                <button type="button" id="aiQuickImgRunBtn" class="btn btn-sm btn-primary">Vẽ &amp; Chèn ảnh</button>
-                <button type="button" id="aiQuickImgCancelBtn" class="btn btn-sm">Đóng</button>
+                <input type="text" id="aiSelInstruction" class="form-control ai-inline-input" placeholder="Lệnh riêng cho đoạn chọn...">
+                <button type="button" class="btn btn-sm" data-ai-sel="custom">Áp dụng</button>
+                <button type="button" class="btn btn-sm" id="aiMetaBtn" title="Tự sinh Tiêu đề, Mô tả ngắn & Tags từ nội dung">Sinh Tiêu đề/Mô tả/Tags</button>
               </div>
               <div id="quillEditor" class="editor-container"></div>
             </div>
@@ -391,12 +452,6 @@
                 <select id="aiModelSelect" class="form-control"></select>
                 <input type="text" id="aiModelCustom" class="form-control" style="margin-top:8px;display:none;" placeholder="Nhập chính xác ID model Gemini, ví dụ: gemini-4-hydrogen">
                 <div id="aiModelsNote" style="font-size:12px;color:var(--text-muted);margin-top:4px;"></div>
-              </div>
-
-              <div class="form-group">
-                <label for="aiImageModelSelect">Model AI tạo hình ảnh minh họa</label>
-                <select id="aiImageModelSelect" class="form-control"></select>
-                <input type="text" id="aiImageModelCustom" class="form-control" style="margin-top:8px;display:none;" placeholder="Nhập chính xác ID model tạo ảnh, ví dụ: gemini-3.1-flash-image-preview">
               </div>
 
               <div class="form-group">

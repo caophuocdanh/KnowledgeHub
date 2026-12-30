@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+﻿use std::path::PathBuf;
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
@@ -42,6 +42,7 @@ async fn setup_env_with_ai_base(ai_api_base: String) -> TestEnv {
         static_dir,
         env_path,
         ai_api_base,
+        ai_job_handles: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
     });
 
     TestEnv { app, db, temp_dir }
@@ -586,16 +587,17 @@ async fn test_env_store_import_hide_raw_keys_and_delete() {
 }
 
 #[tokio::test]
-async fn test_ai_endpoints_require_auth_and_block_image_traversal() {
+async fn test_ai_endpoints_require_auth() {
     let env = setup_env().await;
-    let cookie = setup_admin(&env.app).await;
 
-    // 1. Unauthorized requests rejected
     for (method, uri) in [
         ("GET", "/api/admin/ai/keys"),
         ("POST", "/api/admin/ai/keys/import"),
-        ("POST", "/api/admin/ai/generate"),
-        ("POST", "/api/admin/ai/assist"),
+        ("POST", "/api/admin/ai/outline"),
+        ("POST", "/api/admin/ai/write"),
+        ("POST", "/api/admin/ai/revise"),
+        ("POST", "/api/admin/ai/revise-selection"),
+        ("POST", "/api/admin/ai/meta"),
         ("POST", "/api/admin/ai/test"),
     ] {
         let resp = env
@@ -611,515 +613,33 @@ async fn test_ai_endpoints_require_auth_and_block_image_traversal() {
             )
             .await
             .unwrap();
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "Failed auth check for {} {}", method, uri);
-    }
-
-    // 2. Import valid dummy key and attempt image path traversal
-    let _ = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/keys/import")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({ "raw_text": "AIzaSyDummyKeyForValidation123", "mode": "replace" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    for bad_url in ["/uploads/../../Cargo.toml", "/static/admin.html", "https://evil.com/a.png"] {
-        let resp = env
-            .app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/api/admin/ai/generate")
-                    .header(header::COOKIE, &cookie)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({
-                            "mode": "notes_and_images",
-                            "notes": "Ghi chú test",
-                            "images": [{ "url": bad_url, "caption": "bad", "use_vision": true }]
-                        })
-                        .to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "Failed traversal check for {}", bad_url);
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "Failed auth check for {} {}",
+            method,
+            uri
+        );
     }
 }
 
 #[tokio::test]
-async fn test_ai_generate_assist_and_failover_with_mock_gemini() {
+async fn test_ai_write_revise_failover_and_503_fallback() {
     use axum::extract::Path as AxumPath;
     use axum::http::HeaderMap;
     use axum::routing::{get, post};
-    use base64::Engine;
 
     async fn mock_models(headers: HeaderMap) -> (StatusCode, axum::Json<Value>) {
         let key = headers
             .get("x-goog-api-key")
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        if key == "bad-quota-key-1111111111" {
+        if key == "AIzaSyFirstKeyQuota12345" {
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 axum::Json(json!({ "error": { "message": "Quota exceeded" } })),
             );
         }
-        (
-            StatusCode::OK,
-            axum::Json(json!({
-                "models": [
-                    {
-                        "name": "models/gemini-4-hydrogen",
-                        "displayName": "Gemini 4 Hydrogen",
-                        "supportedGenerationMethods": ["generateContent"]
-                    },
-                    {
-                        "name": "models/gemini-3.1-flash-image-preview",
-                        "displayName": "Gemini 3.1 Flash Image Preview",
-                        "supportedGenerationMethods": ["generateContent"]
-                    },
-                    {
-                        "name": "models/text-embedding-004",
-                        "displayName": "Embedding",
-                        "supportedGenerationMethods": ["embedContent"]
-                    }
-                ]
-            })),
-        )
-    }
-
-    async fn mock_generate(
-        AxumPath(model_action): AxumPath<String>,
-        headers: HeaderMap,
-        axum::Json(body): axum::Json<Value>,
-    ) -> (StatusCode, axum::Json<Value>) {
-        let key = headers
-            .get("x-goog-api-key")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-        if key == "bad-quota-key-1111111111" {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                axum::Json(json!({ "error": { "message": "Rate limit exceeded" } })),
-            );
-        }
-
-        if model_action.contains("image") {
-            let fake_img_b64 = base64::engine::general_purpose::STANDARD.encode(b"GENERATED_PNG_BYTES");
-            return (
-                StatusCode::OK,
-                axum::Json(json!({
-                    "candidates": [{
-                        "content": {
-                            "parts": [{
-                                "inlineData": {
-                                    "mimeType": "image/png",
-                                    "data": fake_img_b64
-                                }
-                            }]
-                        },
-                        "finishReason": "STOP"
-                    }]
-                })),
-            );
-        }
-
-        let body_str = body.to_string();
-        if body["contents"][0]["parts"][0]["text"].as_str() == Some("OK") {
-            return (
-                StatusCode::OK,
-                axum::Json(json!({
-                    "candidates": [{
-                        "content": { "parts": [{ "text": "OK" }] },
-                        "finishReason": "STOP"
-                    }]
-                })),
-            );
-        }
-
-        let expected_b64 = base64::engine::general_purpose::STANDARD.encode(b"FAKEPNGDATA");
-        let has_vision_image = body_str.contains(&expected_b64);
-
-        let reply_obj = if body_str.contains("Tác vụ biên tập") {
-            json!({
-                "title": "Hướng dẫn VPN đã chuẩn hóa",
-                "description": "Tóm tắt mới từ trợ lý biên tập.",
-                "tags": ["vpn", "huong-dan"],
-                "content_html": "<h2>Mục lục</h2><p>Nội dung đã được trau chuốt mượt mà.</p>"
-            })
-        } else {
-            assert!(has_vision_image, "Expected Base64 inlineData image in Gemini request");
-            assert!(body.get("tools").is_some(), "Expected google_search tool when use_web_search is true");
-            json!({
-                "title": "Hướng dẫn kết nối VPN công ty",
-                "description": "Tài liệu hướng dẫn từng bước cấu hình VPN.",
-                "tags": ["#vpn", "noi-bo"],
-                "content_html": "<h2>Bước 1</h2><p>[[AI_IMG_1]]</p><p>Mở phần mềm.</p><p><img src=\"/uploads/screen.png\" alt=\"Màn hình VPN\"></p><script>alert(9)</script>",
-                "image_suggestions": [{
-                    "placeholder": "[[AI_IMG_1]]",
-                    "prompt": "Clean diagram showing employee laptop connecting securely via company VPN tunnel",
-                    "caption": "Sơ đồ kết nối VPN nội bộ",
-                    "aspect_ratio": "16:9"
-                }]
-            })
-        };
-
-        (
-            StatusCode::OK,
-            axum::Json(json!({
-                "candidates": [{
-                    "content": {
-                        "parts": [{ "text": reply_obj.to_string() }]
-                    },
-                    "groundingMetadata": {
-                        "webSearchQueries": ["huong dan ket noi vpn noi bo"],
-                        "groundingChunks": [{
-                            "web": {
-                                "title": "Tài liệu VPN chuẩn",
-                                "uri": "https://docs.example.com/vpn-guide"
-                            }
-                        }]
-                    },
-                    "finishReason": "STOP"
-                }]
-            })),
-        )
-    }
-
-    let mock_app = axum::Router::new()
-        .route("/v1beta/models", get(mock_models))
-        .route("/v1beta/models/{model_action}", post(mock_generate));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mock_addr = listener.local_addr().unwrap();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, mock_app).await;
-    });
-
-    let env = setup_env_with_ai_base(format!("http://{}/v1beta", mock_addr)).await;
-    let cookie = setup_admin(&env.app).await;
-
-    // 1. Import 2 keys: first hits 429, second succeeds
-    let imp_resp = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/keys/import")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "raw_text": "bad-quota-key-1111111111\ngood-valid-key-2222222222",
-                        "mode": "replace"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(imp_resp.status(), StatusCode::OK);
-
-    // 2. Test keys & live models list
-    let test_resp = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/test")
-                .header(header::COOKIE, &cookie)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(test_resp.status(), StatusCode::OK);
-    let test_json = body_json(test_resp).await;
-    assert_eq!(test_json["ok"], true);
-    assert_eq!(test_json["results"][0]["ok"], false);
-    assert_eq!(test_json["results"][1]["ok"], true);
-    assert_eq!(test_json["models"][0]["id"], "gemini-4-hydrogen");
-    assert_eq!(test_json["image_models"][0]["id"], "gemini-3.1-flash-image-preview");
-
-    // 3. Create real upload file and call /api/admin/ai/generate with web search + auto image gen
-    std::fs::write(env.db.upload_dir.join("screen.png"), b"FAKEPNGDATA").unwrap();
-    let gen_resp = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/generate")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "mode": "notes_and_images",
-                        "topic": "",
-                        "notes": "- Bước 1 mở app\n- Nhìn ảnh cấu hình",
-                        "category_name": "IT Nội bộ",
-                        "style": "sop",
-                        "length": "medium",
-                        "use_web_search": true,
-                        "auto_generate_images": true,
-                        "max_generated_images": 2,
-                        "images": [
-                            { "url": "/uploads/screen.png", "caption": "Màn hình đăng nhập", "use_vision": true }
-                        ]
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(gen_resp.status(), StatusCode::OK);
-    let gen_json = body_json(gen_resp).await;
-    assert_eq!(gen_json["title"], "Hướng dẫn kết nối VPN công ty");
-    assert_eq!(gen_json["tags"], json!(["vpn", "noi-bo"]));
-    assert_eq!(gen_json["sources"][0]["url"], "https://docs.example.com/vpn-guide");
-    assert_eq!(gen_json["generated_images"].as_array().unwrap().len(), 1);
-    let ai_img_url = gen_json["generated_images"][0]["url"].as_str().unwrap();
-    assert!(ai_img_url.starts_with("/uploads/ai-"));
-    let ai_img_file = ai_img_url.strip_prefix("/uploads/").unwrap();
-    assert_eq!(
-        std::fs::read(env.db.upload_dir.join(ai_img_file)).unwrap(),
-        b"GENERATED_PNG_BYTES"
-    );
-    let html = gen_json["content_html"].as_str().unwrap();
-    assert!(html.contains(r#"<img src="/uploads/screen.png""#));
-    assert!(html.contains(ai_img_url));
-    assert!(!html.contains("[[AI_IMG_1]]"));
-    assert!(!html.contains("<script>"));
-
-    // 3b. Test standalone /api/admin/ai/generate-image
-    let single_img_resp = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/generate-image")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "prompt": "Minh họa bảo mật hai lớp 2FA",
-                        "caption": "Bảo mật 2FA",
-                        "aspect_ratio": "16:9"
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(single_img_resp.status(), StatusCode::OK);
-    let single_img_json = body_json(single_img_resp).await;
-    assert!(single_img_json["url"].as_str().unwrap().starts_with("/uploads/ai-"));
-
-    // 4. Test /api/admin/ai/assist (summarize_meta preserves original HTML)
-    let assist_resp = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/assist")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "action": "summarize_meta",
-                        "current_title": "",
-                        "current_html": "<p>Nội dung gốc cần giữ nguyên.</p>",
-                        "instruction": ""
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(assist_resp.status(), StatusCode::OK);
-    let assist_json = body_json(assist_resp).await;
-    assert_eq!(assist_json["title"], "Hướng dẫn VPN đã chuẩn hóa");
-    assert_eq!(
-        assist_json["content_html"],
-        "<p>Nội dung gốc cần giữ nguyên.</p>"
-    );
-
-    server_handle.abort();
-}
-
-#[tokio::test]
-async fn test_ai_image_quota_429_fallbacks_to_svg_diagram() {
-    use axum::extract::Path as AxumPath;
-    use axum::http::HeaderMap;
-    use axum::routing::{get, post};
-
-    async fn mock_models() -> (StatusCode, axum::Json<Value>) {
-        (
-            StatusCode::OK,
-            axum::Json(json!({
-                "models": [
-                    {
-                        "name": "models/gemini-4-hydrogen",
-                        "displayName": "Gemini 4 Hydrogen",
-                        "supportedGenerationMethods": ["generateContent"]
-                    },
-                    {
-                        "name": "models/gemini-3.1-flash-image-preview",
-                        "displayName": "Gemini 3.1 Flash Image Preview",
-                        "supportedGenerationMethods": ["generateContent"]
-                    }
-                ]
-            })),
-        )
-    }
-
-    async fn mock_generate(
-        AxumPath(model_action): AxumPath<String>,
-        _headers: HeaderMap,
-        axum::Json(body): axum::Json<Value>,
-    ) -> (StatusCode, axum::Json<Value>) {
-        // Simulate Google Free Tier returning 429 limit: 0 for raster image model
-        if model_action.contains("image") {
-            return (
-                StatusCode::TOO_MANY_REQUESTS,
-                axum::Json(json!({
-                    "error": {
-                        "message": "Quota exceeded for quota metric 'Generate Content API requests per minute', limit: 0"
-                    }
-                })),
-            );
-        }
-
-        let body_str = body.to_string();
-        if body_str.contains("XML SVG") {
-            let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"360\" viewBox=\"0 0 800 360\"><rect width=\"800\" height=\"360\" fill=\"#f8fafc\"/><text x=\"400\" y=\"180\" text-anchor=\"middle\">Sơ đồ 2FA</text></svg>";
-            return (
-                StatusCode::OK,
-                axum::Json(json!({
-                    "candidates": [{
-                        "content": { "parts": [{ "text": svg }] },
-                        "finishReason": "STOP"
-                    }]
-                })),
-            );
-        }
-
-        let reply_obj = json!({
-            "title": "Bảo mật 2FA",
-            "description": "Hướng dẫn bật 2FA.",
-            "tags": ["2fa", "bao-mat"],
-            "content_html": "<h2>Bước 1</h2><p>[[AI_IMG_1]]</p><p>Quét mã QR.</p>",
-            "image_suggestions": [{
-                "placeholder": "[[AI_IMG_1]]",
-                "prompt": "2FA login flow diagram",
-                "caption": "Quy trình xác thực 2 bước",
-                "aspect_ratio": "16:9"
-            }]
-        });
-
-        (
-            StatusCode::OK,
-            axum::Json(json!({
-                "candidates": [{
-                    "content": { "parts": [{ "text": reply_obj.to_string() }] },
-                    "finishReason": "STOP"
-                }]
-            })),
-        )
-    }
-
-    let mock_app = axum::Router::new()
-        .route("/v1beta/models", get(mock_models))
-        .route("/v1beta/models/{model_action}", post(mock_generate));
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mock_addr = listener.local_addr().unwrap();
-    let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, mock_app).await;
-    });
-
-    let env = setup_env_with_ai_base(format!("http://{}/v1beta", mock_addr)).await;
-    let cookie = setup_admin(&env.app).await;
-
-    let _ = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/keys/import")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({ "raw_text": "AIzaSyFreeTierKey123456", "mode": "replace" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    // Generate article: raster image returns 429 limit:0 -> automatically falls back to SVG diagram
-    let gen_resp = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/generate")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    json!({
-                        "mode": "topic",
-                        "topic": "Hướng dẫn bật 2FA",
-                        "use_web_search": false,
-                        "auto_generate_images": true,
-                        "max_generated_images": 1
-                    })
-                    .to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(gen_resp.status(), StatusCode::OK);
-    let gen_json = body_json(gen_resp).await;
-    let svg_url = gen_json["generated_images"][0]["url"].as_str().unwrap();
-    assert!(svg_url.starts_with("/uploads/ai-") && svg_url.ends_with(".svg"));
-    let svg_file = svg_url.strip_prefix("/uploads/").unwrap();
-    let saved_svg = std::fs::read_to_string(env.db.upload_dir.join(svg_file)).unwrap();
-    assert!(saved_svg.contains("<svg"));
-    assert!(gen_json["content_html"].as_str().unwrap().contains(svg_url));
-    assert!(!gen_json["warnings"].as_array().unwrap().is_empty());
-
-    server_handle.abort();
-}
-
-#[tokio::test]
-async fn test_ai_503_high_demand_auto_fallbacks_to_available_model() {
-    use axum::extract::Path as AxumPath;
-    use axum::http::HeaderMap;
-    use axum::routing::{get, post};
-
-    async fn mock_models() -> (StatusCode, axum::Json<Value>) {
         (
             StatusCode::OK,
             axum::Json(json!({
@@ -1141,21 +661,32 @@ async fn test_ai_503_high_demand_auto_fallbacks_to_available_model() {
 
     async fn mock_generate(
         AxumPath(model_action): AxumPath<String>,
-        _headers: HeaderMap,
+        headers: HeaderMap,
         axum::Json(body): axum::Json<Value>,
     ) -> (StatusCode, axum::Json<Value>) {
+        let key = headers
+            .get("x-goog-api-key")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if key == "AIzaSyFirstKeyQuota12345" {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                axum::Json(json!({ "error": { "message": "Rate limit exceeded" } })),
+            );
+        }
         if model_action.starts_with("gemini-4-hydrogen") {
             return (
                 StatusCode::SERVICE_UNAVAILABLE,
                 axum::Json(json!({
-                    "error": {
-                        "message": "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."
-                    }
+                    "error": { "code": 503, "message": "High demand" }
                 })),
             );
         }
 
-        if body["contents"][0]["parts"][0]["text"].as_str() == Some("OK") {
+        let prompt = body["contents"][0]["parts"][0]["text"]
+            .as_str()
+            .unwrap_or("");
+        if prompt == "OK" {
             return (
                 StatusCode::OK,
                 axum::Json(json!({
@@ -1167,35 +698,119 @@ async fn test_ai_503_high_demand_auto_fallbacks_to_available_model() {
             );
         }
 
-        let reply_obj = json!({
-            "title": "Quy trình sao lưu dữ liệu",
-            "description": "Hướng dẫn sao lưu định kỳ.",
-            "tags": ["backup", "luu-tru"],
-            "content_html": "<h2>Mục 1</h2><p>Chạy backup hàng tuần.</p>"
-        });
+        if prompt.contains("chuyên gia thiết kế sơ đồ minh họa kỹ thuật bằng SVG") {
+            let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"800\" height=\"360\" viewBox=\"0 0 800 360\"><rect width=\"800\" height=\"360\" fill=\"#f8fafc\"/></svg>";
+            return (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "candidates": [{
+                        "content": { "parts": [{ "text": svg }] },
+                        "finishReason": "STOP"
+                    }]
+                })),
+            );
+        }
+
+        if prompt.contains("LẬP DÀN Ý") {
+            let outline = json!({
+                "title": "Dàn ý VPN",
+                "description": "Hướng dẫn từng bước",
+                "tags": ["vpn", "sop"],
+                "sections": [
+                    { "heading": "1. Chuẩn bị", "key_points": ["Cài app", "Tài khoản"] },
+                    { "heading": "2. Kết nối", "key_points": ["Đăng nhập", "Xác thực 2FA"] }
+                ]
+            });
+            return (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "candidates": [{
+                        "content": { "parts": [{ "text": outline.to_string() }] },
+                        "finishReason": "STOP"
+                    }]
+                })),
+            );
+        }
+
+        if prompt.contains("CHỈNH SỬA RIÊNG ĐOẠN VĂN") {
+            let sel = json!({ "revised_html": "<p><strong>Đoạn đã trau chuốt</strong> gọn gàng.</p>" });
+            return (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "candidates": [{
+                        "content": { "parts": [{ "text": sel.to_string() }] },
+                        "finishReason": "STOP"
+                    }]
+                })),
+            );
+        }
+
+        if prompt.contains("đề xuất:") && prompt.contains("Nội dung HTML:") {
+            let meta = json!({
+                "title": "Tiêu đề tối ưu",
+                "description": "Mô tả 1 câu ngắn gọn.",
+                "tags": ["tai-lieu", "huong-dan"]
+            });
+            return (
+                StatusCode::OK,
+                axum::Json(json!({
+                    "candidates": [{
+                        "content": { "parts": [{ "text": meta.to_string() }] },
+                        "finishReason": "STOP"
+                    }]
+                })),
+            );
+        }
+
+        let out_json = if prompt.contains("SỬA BÀI VIẾT TỪ BÀI VIẾT MẪU") {
+            json!({
+                "title": "Quy trình VPN chuẩn hóa",
+                "description": "Đã chỉnh sửa nội dung và format rõ ràng.",
+                "tags": ["vpn", "format"],
+                "content_html": "<h2>Mục tiêu</h2><p>Nội dung đã chuẩn hóa.</p><img src=\"/uploads/kept.png\" onerror=\"alert(1)\">"
+            })
+        } else if prompt.contains("ĐƠN GIẢN") {
+            json!({
+                "title": "Hướng dẫn nhanh VPN",
+                "description": "Tóm tắt ngắn gọn kết nối VPN.",
+                "tags": ["vpn", "nhanh"],
+                "content_html": "<h2>Các bước</h2><ul><li>Mở app</li><li>Đăng nhập</li></ul>"
+            })
+        } else {
+            json!({
+                "title": "Hướng dẫn chi tiết VPN nội bộ",
+                "description": "Tài liệu đầy đủ về VPN công ty.",
+                "tags": ["#vpn", "noi-bo"],
+                "content_html": "<h2>1. Chuẩn bị</h2><p>[[AI_SVG_DIAGRAM]]</p><p>Tải client.</p><blockquote>Lưu ý bảo mật</blockquote><script>alert(1)</script>",
+                "svg_prompt": "Sơ đồ kết nối VPN"
+            })
+        };
+
         (
             StatusCode::OK,
             axum::Json(json!({
                 "candidates": [{
-                    "content": { "parts": [{ "text": reply_obj.to_string() }] },
+                    "content": { "parts": [{ "text": out_json.to_string() }] },
                     "finishReason": "STOP"
-                }]
+                }],
+                "groundingMetadata": {}
             })),
         )
     }
 
-    let mock_app = axum::Router::new()
+    let mock_router = axum::Router::new()
         .route("/v1beta/models", get(mock_models))
         .route("/v1beta/models/{model_action}", post(mock_generate));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mock_addr = listener.local_addr().unwrap();
     let server_handle = tokio::spawn(async move {
-        let _ = axum::serve(listener, mock_app).await;
+        let _ = axum::serve(listener, mock_router).await;
     });
 
-    let env = setup_env_with_ai_base(format!("http://{}/v1beta", mock_addr)).await;
+    let env = setup_env_with_ai_base(format!("http://{mock_addr}/v1beta")).await;
     let cookie = setup_admin(&env.app).await;
 
+    // 1. Import 2 keys (first returns 429, second succeeds) and set primary model to gemini-4-hydrogen (returns 503 -> falls back to gemini-3.8-flash)
     let _ = env
         .app
         .clone()
@@ -1206,14 +821,17 @@ async fn test_ai_503_high_demand_auto_fallbacks_to_available_model() {
                 .header(header::COOKIE, &cookie)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    json!({ "raw_text": "AQ.Ab8TestKey123456Pjjw", "mode": "replace" }).to_string(),
+                    json!({
+                        "raw_text": "AIzaSyFirstKeyQuota12345\nAIzaSySecondKeyValid67890",
+                        "mode": "replace"
+                    })
+                    .to_string(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
 
-    // Configure primary model to overloaded gemini-4-hydrogen
     let _ = env
         .app
         .clone()
@@ -1224,52 +842,9 @@ async fn test_ai_503_high_demand_auto_fallbacks_to_available_model() {
                 .header(header::COOKIE, &cookie)
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
-                    json!({ "posts_per_page": 15, "ai_model": "gemini-4-hydrogen" }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-
-    // 1. Test keys reports valid + suggests fallback model when primary returns 503
-    let test_resp = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/test")
-                .header(header::COOKIE, &cookie)
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(test_resp.status(), StatusCode::OK);
-    let test_json = body_json(test_resp).await;
-    assert_eq!(test_json["ok"], true);
-    assert_eq!(test_json["results"][0]["ok"], true);
-    assert!(test_json["results"][0]["message"]
-        .as_str()
-        .unwrap()
-        .contains("gemini-3.8-flash"));
-
-    // 2. Generate automatically falls back from 503 gemini-4-hydrogen to gemini-3.8-flash
-    let gen_resp = env
-        .app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/admin/ai/generate")
-                .header(header::COOKIE, &cookie)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
                     json!({
-                        "mode": "topic",
-                        "topic": "Quy trình sao lưu",
-                        "use_web_search": false,
-                        "auto_generate_images": false
+                        "posts_per_page": 15,
+                        "ai_model": "gemini-4-hydrogen"
                     })
                     .to_string(),
                 ))
@@ -1277,10 +852,377 @@ async fn test_ai_503_high_demand_auto_fallbacks_to_available_model() {
         )
         .await
         .unwrap();
-    assert_eq!(gen_resp.status(), StatusCode::OK);
-    let gen_json = body_json(gen_resp).await;
-    assert_eq!(gen_json["model_used"], "gemini-3.8-flash");
-    assert!(!gen_json["warnings"].as_array().unwrap().is_empty());
+
+    // 2. Test /api/admin/ai/outline
+    let outline_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/ai/outline")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "topic_or_summary": "Hướng dẫn kết nối VPN",
+                        "article_type": "sop",
+                        "detail_level": "detailed"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outline_resp.status(), StatusCode::OK);
+    let outline_json = body_json(outline_resp).await;
+    assert_eq!(outline_json["sections"].as_array().unwrap().len(), 2);
+
+    // 3. Test /api/admin/ai/write (detailed + outline + svg_diagram + 503 fallback + XSS sanitization)
+    let write_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/ai/write")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "topic_or_summary": "Hướng dẫn kết nối VPN công ty",
+                        "article_type": "sop",
+                        "detail_level": "detailed",
+                        "category_name": "IT",
+                        "include_svg_diagram": true,
+                        "include_checklist": true,
+                        "outline": outline_json["sections"]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(write_resp.status(), StatusCode::OK);
+    let write_json = body_json(write_resp).await;
+    assert_eq!(write_json["title"], "Hướng dẫn chi tiết VPN nội bộ");
+    assert_eq!(write_json["model_used"], "gemini-3.8-flash");
+    assert!(!write_json["warnings"].as_array().unwrap().is_empty());
+    let svg_url = write_json["svg_url"].as_str().unwrap();
+    assert!(svg_url.starts_with("/uploads/ai-") && svg_url.ends_with(".svg"));
+    assert!(write_json["content_html"].as_str().unwrap().contains(svg_url));
+    assert!(!write_json["content_html"].as_str().unwrap().contains("<script>"));
+
+    // 4. Test /api/admin/ai/revise-selection & /api/admin/ai/meta
+    let sel_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/ai/revise-selection")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "selected_text": "Đoạn gốc chưa mượt",
+                        "action": "rewrite"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sel_resp.status(), StatusCode::OK);
+    assert!(body_json(sel_resp).await["revised_html"]
+        .as_str()
+        .unwrap()
+        .contains("Đoạn đã trau chuốt"));
+
+    let meta_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/ai/meta")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "current_title": "",
+                        "content_html": "<p>Nội dung hướng dẫn chi tiết.</p>"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(meta_resp.status(), StatusCode::OK);
+    assert_eq!(body_json(meta_resp).await["title"], "Tiêu đề tối ưu");
+
+    // 5. Test Background AI Job (/api/admin/ai/jobs)
+    let job_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/ai/jobs")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "job_type": "write",
+                        "label": "Viết bài VPN chạy nền",
+                        "payload": {
+                            "topic_or_summary": "VPN nhanh",
+                            "detail_level": "simple"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(job_resp.status(), StatusCode::ACCEPTED);
+    let job_id = body_json(job_resp).await["job_id"].as_str().unwrap().to_string();
+
+    let mut final_status = String::new();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let check_resp = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/admin/ai/jobs/{job_id}"))
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let detail = body_json(check_resp).await;
+        final_status = detail["status"].as_str().unwrap_or("").to_string();
+        if final_status == "completed" {
+            assert_eq!(detail["result"]["title"], "Hướng dẫn nhanh VPN");
+            break;
+        }
+    }
+    assert_eq!(final_status, "completed");
+
+    // 3. Test /api/admin/ai/write (simple)
+    let simple_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/ai/write")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "topic_or_summary": "VPN nhanh",
+                        "detail_level": "simple"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(simple_resp.status(), StatusCode::OK);
+    let simple_json = body_json(simple_resp).await;
+    assert_eq!(simple_json["title"], "Hướng dẫn nhanh VPN");
+
+    // 4. Test /api/admin/ai/revise (both content & format, preserves /uploads/ img and strips onerror)
+    let revise_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/ai/revise")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "sample_title": "VPN cũ",
+                        "sample_html": "<p>Nội dung thô</p><img src=\"/uploads/kept.png\">",
+                        "revise_mode": "both",
+                        "instruction": "Format lại cho đẹp"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(revise_resp.status(), StatusCode::OK);
+    let revise_json = body_json(revise_resp).await;
+    assert_eq!(revise_json["title"], "Quy trình VPN chuẩn hóa");
+    let revised_html = revise_json["content_html"].as_str().unwrap();
+    assert!(revised_html.contains("/uploads/kept.png"));
+    assert!(!revised_html.contains("onerror"));
 
     server_handle.abort();
+}
+
+#[tokio::test]
+async fn test_svg_upload_rejected_and_update_404_and_slug_collision() {
+    let env = setup_env().await;
+    let cookie = setup_admin(&env.app).await;
+
+    // 1. SVG upload must be rejected to prevent stored XSS
+    let boundary = "----KHSvgBoundary";
+    let svg_body = format!(
+        "--{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"evil.svg\"\r\nContent-Type: image/svg+xml\r\n\r\n<svg onload=\"alert(1)\"></svg>\r\n--{b}--\r\n",
+        b = boundary
+    );
+    let upload_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/upload")
+                .header(header::COOKIE, &cookie)
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(svg_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upload_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Updating/deleting missing post or category returns 404
+    let miss_post = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/admin/posts/99999")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(miss_post.status(), StatusCode::NOT_FOUND);
+
+    let miss_cat = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri("/api/admin/categories/99999")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(miss_cat.status(), StatusCode::NOT_FOUND);
+
+    // 3. Updating a post to a colliding slug resolves to -2 instead of 400
+    let cat_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/admin/categories")
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "name": "IT" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cat_id = body_json(cat_resp).await["id"].as_i64().unwrap();
+
+    for title in ["Bai Mot", "Bai Hai"] {
+        let r = env
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/admin/posts")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({
+                            "category_id": cat_id,
+                            "title": title,
+                            "content_html": "<p>Noi dung</p>",
+                            "is_published": true
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    let posts_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/admin/posts")
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let posts = body_json(posts_resp).await;
+    let post2_id = posts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["title"] == "Bai Hai")
+        .unwrap()["id"]
+        .as_i64()
+        .unwrap();
+
+    let upd_resp = env
+        .app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/admin/posts/{post2_id}"))
+                .header(header::COOKIE, &cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "category_id": cat_id,
+                        "title": "Bai Mot",
+                        "slug": "bai-mot",
+                        "content_html": "<p>Cap nhat</p>",
+                        "is_published": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upd_resp.status(), StatusCode::OK);
 }

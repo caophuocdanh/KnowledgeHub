@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
 use crate::auth::AdminUser;
+use crate::db::DbManager;
 use crate::server::AppState;
+use crate::utils::escape_like;
 
 #[derive(Serialize)]
 pub struct CategoryPublic {
@@ -73,9 +75,9 @@ pub struct PostsQuery {
     pub page: Option<i64>,
 }
 
-fn serve_html_file(state: &AppState, filename: &str) -> Response {
+async fn serve_html_file(state: &AppState, filename: &str) -> Response {
     let path = state.static_dir.join(filename);
-    match std::fs::read_to_string(&path) {
+    match tokio::fs::read_to_string(&path).await {
         Ok(content) => Html(content).into_response(),
         Err(_) => (
             StatusCode::NOT_FOUND,
@@ -89,21 +91,21 @@ pub async fn page_index(State(state): State<AppState>) -> Response {
     if !state.db.has_admin() {
         return Redirect::temporary("/setup").into_response();
     }
-    serve_html_file(&state, "index.html")
+    serve_html_file(&state, "index.html").await
 }
 
 pub async fn page_setup(State(state): State<AppState>) -> Response {
     if state.db.has_admin() {
         return Redirect::temporary("/").into_response();
     }
-    serve_html_file(&state, "setup.html")
+    serve_html_file(&state, "setup.html").await
 }
 
 pub async fn page_login(State(state): State<AppState>) -> Response {
     if !state.db.has_admin() {
         return Redirect::temporary("/setup").into_response();
     }
-    serve_html_file(&state, "login.html")
+    serve_html_file(&state, "login.html").await
 }
 
 pub async fn page_admin(
@@ -116,7 +118,7 @@ pub async fn page_admin(
     if user.is_none() {
         return Redirect::temporary("/admin/login").into_response();
     }
-    serve_html_file(&state, "admin.html")
+    serve_html_file(&state, "admin.html").await
 }
 
 pub async fn api_categories(
@@ -211,7 +213,7 @@ pub async fn api_posts(
     let cat_filter = params.category.unwrap_or_default().trim().to_string();
     let tag_filter = params.tag.unwrap_or_default().trim().to_string();
     let q_filter = params.q.unwrap_or_default().trim().to_string();
-    let q_like = format!("%{}%", q_filter);
+    let q_like = format!("%{}%", escape_like(&q_filter));
 
     let total: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT p.id)
@@ -222,7 +224,7 @@ pub async fn api_posts(
          WHERE p.is_published = 1
            AND (? = '' OR c.slug = ?)
            AND (? = '' OR t.slug = ?)
-           AND (? = '' OR p.title LIKE ? OR p.description LIKE ? OR p.content_html LIKE ?)",
+           AND (? = '' OR p.title LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\' OR p.content_html LIKE ? ESCAPE '\\')",
     )
     .bind(&cat_filter)
     .bind(&cat_filter)
@@ -246,7 +248,7 @@ pub async fn api_posts(
          WHERE p.is_published = 1
            AND (? = '' OR c.slug = ?)
            AND (? = '' OR t.slug = ?)
-           AND (? = '' OR p.title LIKE ? OR p.description LIKE ? OR p.content_html LIKE ?)
+           AND (? = '' OR p.title LIKE ? ESCAPE '\\' OR p.description LIKE ? ESCAPE '\\' OR p.content_html LIKE ? ESCAPE '\\')
          ORDER BY p.updated_at DESC, p.id DESC
          LIMIT ? OFFSET ?",
     )
@@ -264,10 +266,18 @@ pub async fn api_posts(
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let post_ids: Vec<i64> = rows.iter().map(|r| r.get("id")).collect();
+    let mut tags_map = DbManager::load_tags_map_for_posts(&pool, &post_ids).await;
+
     let mut items = Vec::with_capacity(rows.len());
     for r in rows {
         let post_id: i64 = r.get("id");
-        let tags = load_tags_for_post(&pool, post_id).await;
+        let tags = tags_map
+            .remove(&post_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, slug)| TagRef { name, slug })
+            .collect();
         items.push(PostSummary {
             id: post_id,
             title: r.get("title"),

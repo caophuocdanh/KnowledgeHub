@@ -102,6 +102,21 @@ pub fn sanitize_html(html: &str) -> String {
     builder.clean(html).to_string()
 }
 
+/// Escape SQLite LIKE wildcards (`\`, `%`, `_`) for use with `ESCAPE '\'`.
+pub fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// Format HTTP URL cleanly, omitting `:80` for default HTTP port 80.
 pub fn format_http_url(host: &str, port: u16) -> String {
     if port == 80 {
@@ -211,6 +226,11 @@ mod tests {
         assert_eq!(format_http_url("127.0.0.1", 80), "http://127.0.0.1");
         assert_eq!(format_http_url("192.168.1.10", 80), "http://192.168.1.10");
         assert_eq!(format_http_url("127.0.0.1", 3000), "http://127.0.0.1:3000");
+    }
+
+    #[test]
+    fn test_escape_like_wildcards() {
+        assert_eq!(escape_like("100%_test\\a"), r"100\%\_test\\a");
     }
 
     #[test]

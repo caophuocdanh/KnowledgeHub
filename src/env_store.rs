@@ -6,7 +6,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.8-flash";
-pub const DEFAULT_GEMINI_IMAGE_MODEL: &str = "gemini-3.1-flash-image-preview";
 pub const DEFAULT_GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com/v1beta";
 
 static ENV_FILE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();

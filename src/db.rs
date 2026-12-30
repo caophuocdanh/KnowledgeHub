@@ -1,16 +1,22 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{ConnectOptions, Connection, Row, SqlitePool};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::auth::hash_password;
+
+const MAX_ZIP_DB_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_ZIP_UPLOAD_FILE_BYTES: u64 = 15 * 1024 * 1024;
+const MAX_ZIP_TOTAL_UPLOAD_BYTES: u64 = 250 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct DbManager {
     inner: Arc<RwLock<SqlitePool>>,
+    setup_lock: Arc<Mutex<()>>,
     pub db_path: PathBuf,
     pub upload_dir: PathBuf,
     pub has_admin: Arc<AtomicBool>,
@@ -44,6 +50,7 @@ impl DbManager {
 
         Ok(Self {
             inner: Arc::new(RwLock::new(pool)),
+            setup_lock: Arc::new(Mutex::new(())),
             db_path,
             upload_dir,
             has_admin: Arc::new(AtomicBool::new(count > 0)),
@@ -67,6 +74,16 @@ impl DbManager {
             .run(&pool)
             .await
             .map_err(|e| format!("Lỗi chạy migration: {e}"))?;
+
+        let _ = sqlx::query(
+            "UPDATE ai_jobs
+             SET status = 'failed',
+                 error_message = 'Máy chủ đã khởi động lại khi tác vụ đang chạy.',
+                 updated_at = datetime('now')
+             WHERE status = 'running'",
+        )
+        .execute(&pool)
+        .await;
 
         Ok(pool)
     }
@@ -183,13 +200,17 @@ impl DbManager {
             let temp_db =
                 std::env::temp_dir().join(format!("kh_restore_{}.db", uuid::Uuid::new_v4()));
             {
-                let mut db_entry = archive
+                let db_entry = archive
                     .by_name("knowledge.db")
                     .map_err(|_| "File zip không chứa knowledge.db.".to_string())?;
                 let mut out = std::fs::File::create(&temp_db)
                     .map_err(|e| format!("Lỗi tạo file tạm: {e}"))?;
-                std::io::copy(&mut db_entry, &mut out)
+                let copied = std::io::copy(&mut db_entry.take(MAX_ZIP_DB_BYTES + 1), &mut out)
                     .map_err(|e| format!("Lỗi giải nén DB: {e}"))?;
+                if copied > MAX_ZIP_DB_BYTES {
+                    let _ = std::fs::remove_file(&temp_db);
+                    return Err("File knowledge.db trong gói sao lưu vượt quá giới hạn dung lượng (100MB).".to_string());
+                }
             }
 
             let res = self.restore_from(&temp_db).await;
@@ -197,14 +218,30 @@ impl DbManager {
             res?;
 
             std::fs::create_dir_all(&self.upload_dir).ok();
+            let mut total_upload_bytes: u64 = 0;
             for i in 0..archive.len() {
-                if let Ok(mut entry) = archive.by_index(i) {
+                if let Ok(entry) = archive.by_index(i) {
+                    if !entry.is_file() {
+                        continue;
+                    }
                     let name = entry.name().to_string();
                     if let Some(rel) = name.strip_prefix("uploads/") {
                         if !rel.is_empty() && !rel.contains("..") && !rel.contains('/') && !rel.contains('\\') {
                             let dest_img = self.upload_dir.join(rel);
                             if let Ok(mut out) = std::fs::File::create(&dest_img) {
-                                let _ = std::io::copy(&mut entry, &mut out);
+                                let copied = std::io::copy(
+                                    &mut entry.take(MAX_ZIP_UPLOAD_FILE_BYTES + 1),
+                                    &mut out,
+                                )
+                                .unwrap_or(0);
+                                total_upload_bytes = total_upload_bytes.saturating_add(copied);
+                                if copied > MAX_ZIP_UPLOAD_FILE_BYTES
+                                    || total_upload_bytes > MAX_ZIP_TOTAL_UPLOAD_BYTES
+                                {
+                                    drop(out);
+                                    let _ = std::fs::remove_file(&dest_img);
+                                    return Err("Tổng dung lượng tệp đính kèm trong file zip vượt quá giới hạn cho phép.".to_string());
+                                }
                             }
                         }
                     }
@@ -259,6 +296,51 @@ impl DbManager {
         self.set_has_admin(count > 0);
         *guard = new_pool;
         Ok(())
+    }
+
+    pub async fn setup_initial_admin(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<i64, String> {
+        let username = username.trim();
+        if username.len() < 3 {
+            return Err("Tên đăng nhập phải có ít nhất 3 ký tự.".to_string());
+        }
+        if password.len() < 6 {
+            return Err("Mật khẩu phải có ít nhất 6 ký tự.".to_string());
+        }
+
+        let _guard = self.setup_lock.lock().await;
+        if self.has_admin() {
+            return Err("Admin đã được khởi tạo.".to_string());
+        }
+
+        let hash = hash_password(password)?;
+        let pool = self.pool().await;
+        let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        if count > 0 {
+            self.set_has_admin(true);
+            return Err("Admin đã được khởi tạo.".to_string());
+        }
+
+        let res = sqlx::query("INSERT INTO users (username, password_hash) VALUES (?, ?)")
+            .bind(username)
+            .bind(&hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let user_id = res.last_insert_rowid();
+        tx.commit().await.map_err(|e| e.to_string())?;
+        self.set_has_admin(true);
+        Ok(user_id)
     }
 
     pub async fn create_or_update_admin(
@@ -330,5 +412,38 @@ impl DbManager {
         .await
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Batch-load `(name, slug)` tags for a slice of post IDs in a single query (avoids N+1).
+    pub async fn load_tags_map_for_posts(
+        pool: &SqlitePool,
+        post_ids: &[i64],
+    ) -> std::collections::HashMap<i64, Vec<(String, String)>> {
+        let mut map: std::collections::HashMap<i64, Vec<(String, String)>> =
+            std::collections::HashMap::new();
+        if post_ids.is_empty() {
+            return map;
+        }
+        let placeholders = vec!["?"; post_ids.len()].join(", ");
+        let sql = format!(
+            "SELECT pt.post_id, t.name, t.slug
+             FROM tags t
+             JOIN post_tags pt ON pt.tag_id = t.id
+             WHERE pt.post_id IN ({placeholders})
+             ORDER BY t.name ASC"
+        );
+        let mut query = sqlx::query(&sql);
+        for &id in post_ids {
+            query = query.bind(id);
+        }
+        if let Ok(rows) = query.fetch_all(pool).await {
+            for r in rows {
+                let post_id: i64 = r.get("post_id");
+                let name: String = r.get("name");
+                let slug: String = r.get("slug");
+                map.entry(post_id).or_default().push((name, slug));
+            }
+        }
+        map
     }
 }
